@@ -90,7 +90,8 @@ QUnit.module('connectors', function(hooks) {
         assert.checkDataPath(this.paper.findViewByModel(l7).getConnection().round().serialize(), 'M 102 110 L 145 191 M 159 195 L 320 104', 'A link with the (gap) straight connector was correctly rendered');
 
         var customCalled = 0;
-        var l99 = l0.clone().set('connector', function() {
+        // `set(key, fn)` calls an updater; it returns the connector function.
+        var l99 = l0.clone().set('connector', () => function() {
             customCalled += 1;
             return 'M 0 0';
         });

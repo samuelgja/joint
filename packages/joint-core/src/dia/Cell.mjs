@@ -1,7 +1,6 @@
 import {
     union,
     result,
-    merge,
     forIn,
     isEqual,
     isString,
@@ -13,7 +12,6 @@ import {
     uniq,
     toArray,
     setByPath,
-    unsetByPath,
     getByPath,
     timing,
     interpolate,
@@ -33,13 +31,16 @@ import { attributes } from './attributes/index.mjs';
 import * as g from '../g/index.mjs';
 import { config } from '../config/index.mjs';
 import { CELL_MARKER } from './symbols.mjs';
+import { mergeShared, mergeProperty, mergeIn, setIn, unsetIn, deepFreeze } from '../util/immutable.mjs';
 
 // Cell base model.
 // --------------------------
 
-const attributesMerger = function(a, b) {
-    if (Array.isArray(a)) {
-        return cloneDeep(b);
+// The default defaults strategy: an array from the constructor replaces the
+// default array instead of being merged into it item by item.
+const replaceArrays = function(defaultValue, value) {
+    if (Array.isArray(defaultValue)) {
+        return value;
     }
 };
 
@@ -47,15 +48,19 @@ export const Cell = Model.extend({
 
     cidPrefix: 'c',
 
-    // Default attributes are merged deeply instead of shallowly.
+    // Default attributes are merged deeply instead of shallowly, but without
+    // copying: the cell record shares every default branch the constructor
+    // attributes do not touch. Records are immutable, so shared object
+    // defaults are frozen to make an accidental in-place write fail loudly.
     _setDefaults: function(ctorAttributes, options) {
         let attributes;
         const attributeDefaults = result(this, 'defaults');
         if (attributeDefaults) {
+            if (typeof this.defaults !== 'function') deepFreeze(attributeDefaults);
             const customizer = (options && options.mergeArrays === true)
-                ? false
-                : config.cellDefaultsMergeStrategy || attributesMerger;
-            attributes = merge({}, attributeDefaults, ctorAttributes, customizer);
+                ? undefined
+                : config.cellDefaultsMergeStrategy || replaceArrays;
+            attributes = mergeShared(attributeDefaults, ctorAttributes || {}, customizer);
         } else {
             attributes = ctorAttributes;
         }
@@ -580,7 +585,12 @@ export const Cell = Model.extend({
                 }
 
                 var property = pathArray[0];
-                var pathArrayLength = pathArray.length;
+
+                // An updater receives the current value at the path, like
+                // React's `setState(prev => next)`.
+                if (typeof value === 'function') {
+                    value = value(getByPath(this.attributes, pathArray, delim));
+                }
 
                 const options = opt || {};
                 options.propertyPath = path;
@@ -590,33 +600,36 @@ export const Cell = Model.extend({
                     options.rewrite = false;
                 }
 
-                var update = {};
-                // Initialize the nested object. Sub-objects are either arrays or objects.
-                // An empty array is created if the sub-key is an integer. Otherwise, an empty object is created.
+                // Only the containers along the path are copied; every other
+                // branch of the record is shared. Missing containers are
+                // created as arrays for integer keys and objects otherwise.
                 // Note that this imposes a limitation on object keys one can use with Inspector.
                 // Pure integer keys will cause issues and are therefore not allowed.
-                var initializer = update;
-                var prevProperty = property;
-
-                for (var i = 1; i < pathArrayLength; i++) {
-                    var pathItem = pathArray[i];
-                    var isArrayIndex = Number.isFinite(_isString ? Number(pathItem) : pathItem);
-                    initializer = initializer[prevProperty] = isArrayIndex ? [] : {};
-                    prevProperty = pathItem;
+                // In a string path, integer segments address array items.
+                var nestedPath = pathArray.slice(1);
+                if (_isString) {
+                    nestedPath = nestedPath.map((segment) => {
+                        const index = Number(segment);
+                        return (segment !== '' && Number.isFinite(index)) ? index : segment;
+                    });
                 }
-
-                // Fill update with the `value` on `path`.
-                update = setByPath(update, pathArray, value, '/');
-
-                var baseAttributes = merge({}, this.attributes);
-                // if rewrite mode enabled, we replace value referenced by path with
-                // the new one (we don't merge).
-                options.rewrite && unsetByPath(baseAttributes, path, '/');
-
-                // Merge update with the model attributes.
-                var attributes = merge(baseAttributes, update, config.cellMergeStrategy);
-                // Finally, set the property to the updated attributes.
-                return this.set(property, attributes[property], options);
+                var currentValue = this.attributes[property];
+                var nextValue;
+                if (options.rewrite) {
+                    // Rewrite mode replaces the value referenced by the path
+                    // instead of merging into it.
+                    nextValue = (value === undefined)
+                        ? (nestedPath.length ? unsetIn(currentValue, nestedPath) : undefined)
+                        : setIn(currentValue, nestedPath, value);
+                } else {
+                    nextValue = nestedPath.length
+                        ? mergeIn(currentValue, nestedPath, value, config.cellMergeStrategy)
+                        : (value === undefined
+                            ? currentValue
+                            : mergeProperty(currentValue, value, property, this.attributes, config.cellMergeStrategy));
+                }
+                // The object form stores the value as is (no updater call).
+                return this.set({ [property]: nextValue }, options);
 
             } else {
 
@@ -636,13 +649,11 @@ export const Cell = Model.extend({
         // Create a new object containing only the changed attributes.
         const changedAttributes = {};
         for (const key in props) {
-            // Merging the values of changed attributes with the current ones.
-            const { changedValue } = merge(
-                merge({}, { changedValue: this.attributes[key] }),
-                { changedValue: props[key] },
-                config.cellMergeStrategy
-            );
-            changedAttributes[key] = changedValue;
+            // Merging the values of changed attributes with the current ones,
+            // sharing every branch the new value does not touch.
+            changedAttributes[key] = (props[key] === undefined)
+                ? this.attributes[key]
+                : mergeProperty(this.attributes[key], props[key], key, this.attributes, config.cellMergeStrategy);
         }
 
         return this.set(changedAttributes, options);
@@ -670,11 +681,9 @@ export const Cell = Model.extend({
         var nestedPath = pathArray.slice(1);
         var propertyValue = this.get(property);
         if (propertyValue === undefined || propertyValue === null) return this;
-        propertyValue = cloneDeep(propertyValue);
+        propertyValue = unsetIn(propertyValue, nestedPath);
 
-        unsetByPath(propertyValue, nestedPath, '/');
-
-        return this.set(property, propertyValue, opt);
+        return this.set({ [property]: propertyValue }, opt);
     },
 
     // A convenient way to set nested attributes.
