@@ -1,6 +1,6 @@
+import { useIsomorphicLayoutEffect } from './use-isomorphic-layout-effect';
 import {
   useImperativeHandle,
-  useLayoutEffect,
   useRef,
   useState,
   type DependencyList,
@@ -153,9 +153,10 @@ export function useImperativeApi<Instance, InstanceSelector = Instance>(
   };
 
   // Load and cleanup
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     resetInstance();
 
+    // eslint-disable-next-line unicorn/consistent-function-scoping
     return () => {
       disposeCurrentInstance();
     };
@@ -164,7 +165,7 @@ export function useImperativeApi<Instance, InstanceSelector = Instance>(
   }, [isDisabled]);
 
   // Update
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     const previousDependencies = previousDependenciesRef.current;
     previousDependenciesRef.current = dependencies;
 

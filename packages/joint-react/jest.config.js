@@ -23,6 +23,7 @@ const base = {
   moduleNameMapper: {
     '^.+\\.css$': '<rootDir>/__mocks__/style-mock.ts', // Mock CSS files
     '^@joint/react$': '<rootDir>/src/index.ts',
+    '^@joint/react/server$': '<rootDir>/src/server.ts',
     '^src/(.*)$': '<rootDir>/src/$1',
     '^storybook-config/(.*)$': '<rootDir>/.storybook/$1',
     '^storybook/theming$': '<rootDir>/__mocks__/storybook-mock.ts',

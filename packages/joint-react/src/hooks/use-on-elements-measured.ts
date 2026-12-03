@@ -1,4 +1,4 @@
-import { useLayoutEffect } from 'react';
+import { useIsomorphicLayoutEffect } from './use-isomorphic-layout-effect';
 import type { dia } from '@joint/core';
 import { usePaperStore, useResolvePaperId } from './use-paper';
 import type { PaperTarget } from '../types';
@@ -112,7 +112,7 @@ export function useOnElementsMeasured(
   const callbackRef = useLatestRef(callback);
 
   const { measurement, graph } = useGraphStore();
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!paperStore) return;
     const { paper } = paperStore;
     // A new paper (or graph store) starts its own history, and so does a graph

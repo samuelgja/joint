@@ -36,5 +36,5 @@ export function useLayers<LayerId extends string = string>(): ReadonlyArray<Laye
 // the caller declares, the same unchecked narrowing `useCells<Cell>` performs.
 export function useLayers(): readonly LayerRecord[] {
   const { layers } = useGraphStore().graphProjection;
-  return useSyncExternalStore(layers.subscribe, layers.getSnapshot);
+  return useSyncExternalStore(layers.subscribe, layers.getSnapshot, layers.getSnapshot);
 }

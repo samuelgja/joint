@@ -1,4 +1,5 @@
-import { useContext, useMemo, useReducer, useLayoutEffect, useRef } from 'react';
+import { useIsomorphicLayoutEffect } from './use-isomorphic-layout-effect';
+import { useContext, useMemo, useReducer, useRef } from 'react';
 import { PaperStoreContext } from '../context';
 import type { PaperStore } from '../store';
 import { useGraphStore } from './use-graph-store';
@@ -25,7 +26,7 @@ export function useResolvePaperId(paperTarget: PaperTarget | undefined): string 
   const resolvedIdRef = useRef<string | null>(paperId);
   resolvedIdRef.current = paperId;
 
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!isRefTarget || resolvedIdRef.current) return;
     const resolvedId = resolvePaperId(paperTarget);
     if (resolvedId) {

@@ -1,6 +1,8 @@
 import type { dia } from '@joint/core';
-import React, { memo, useLayoutEffect, useRef } from 'react';
+import React, { memo, useMemo, useRef } from 'react';
 import { useLatestRef } from '../../hooks/use-latest-ref';
+import { useIsomorphicLayoutEffect } from '../../hooks/use-isomorphic-layout-effect';
+import { isHydratingOrServer, markSsrSnapshotStore } from '../../utils/ssr';
 import { simpleScheduler } from '../../utils/scheduler';
 import { useImperativeApi } from '../../hooks/use-imperative-api';
 import { GraphStoreContext } from '../../context';
@@ -259,7 +261,7 @@ function GraphBase(props: Readonly<GraphProviderBaseInternalProps>): React.React
   // re-created while mounted (e.g. a Fast Refresh re-runs the mount effect),
   // the fresh instance must be re-wired and, in controlled mode, re-seeded
   // from the current `cells`.
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     // In the commit that re-creates the store, `instance` is still the
     // destroyed one (its state lands next render) while `ref` already holds the
     // new one: skip, the re-render wires the live store.
@@ -272,6 +274,7 @@ function GraphBase(props: Readonly<GraphProviderBaseInternalProps>): React.React
       lastAppliedLayersRef.current = undefined;
     }
     /** The controlled layers, or `undefined` when the same reference was already applied. */
+    // eslint-disable-next-line unicorn/consistent-function-scoping
     const layersToApply = () =>
       hasControlledLayers && layers !== lastAppliedLayersRef.current ? layers : undefined;
     setOnIncrementalCellsChange((changeSet) => {
@@ -321,13 +324,50 @@ function GraphBase(props: Readonly<GraphProviderBaseInternalProps>): React.React
   ]);
 
   // With uncontrolled cells nothing else applies controlled layers, so do it here.
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!instance || instance !== ref.current || isControlled || !hasControlledLayers) return;
     const { hasOutsideLayerChange } = instance.syncControlled(undefined, layers);
     lastAppliedLayersRef.current = hasOutsideLayerChange ? undefined : layers;
   }, [instance, ref, isControlled, hasControlledLayers, layers]);
 
+  // Only check for SSR/hydration before the live store mounts (zero DOM queries after mount).
+  const isServerSnapshot = !instance && isHydratingOrServer();
+  // Disposable store used only during SSR and the initial client hydrateRoot
+  // pass so server and client trees match with zero hydration mismatch.
+  const ssrStore = useMemo(() => {
+    if (instance || !isServerSnapshot) return null;
+    if (store) return store;
+    const shouldSeed = !graph || graph.getCells().length === 0;
+    const created = new GraphStore<ElementJSONInit, LinkJSONInit>({
+      graph,
+      cellNamespace,
+      layerNamespace,
+      cellModel,
+      initialCells: shouldSeed ? (cells ?? initialCells ?? []) : undefined,
+      initialLayers: shouldSeed ? (layers ?? initialLayers) : undefined,
+      autoSizeOrigin,
+    });
+    // Detach graph listeners immediately: this store is a static snapshot
+    // (never mutated during SSR or StrictMode aborted renders) and is replaced
+    // by the live `instance` on commit.
+    created.graphProjection.destroy();
+    created.measurement.destroy();
+    markSsrSnapshotStore(created);
+    return created;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [instance, isServerSnapshot]);
+
+  useIsomorphicLayoutEffect(() => {
+    if (!ssrStore || store) return;
+    return () => {
+      ssrStore.destroy(!!graph);
+    };
+  }, [ssrStore, store, graph]);
+
   if (!instance) {
+    if (ssrStore) {
+      return <GraphStoreContext.Provider value={ssrStore}>{children}</GraphStoreContext.Provider>;
+    }
     return null;
   }
 

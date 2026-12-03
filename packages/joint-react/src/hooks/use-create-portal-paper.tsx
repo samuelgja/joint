@@ -3,7 +3,6 @@
 import { dia, util } from '@joint/core';
 import {
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -12,6 +11,8 @@ import {
   useContext,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { useIsomorphicLayoutEffect } from './use-isomorphic-layout-effect';
+import { isSsrSnapshotStore } from '../utils/ssr';
 import { useGraphStore } from './use-graph-store';
 import { usePaperStore } from './use-paper';
 import { useInternalData } from './use-stores';
@@ -22,7 +23,7 @@ import type { PaperStore } from '../store';
 import { isPaperView } from '../mvc/paper';
 import type { PaperView } from '../mvc/paper';
 import type { DefaultLink, PaperProps, RenderLink } from '../components/paper/paper.types';
-import { HTMLBox } from '../components/html-box';
+import { defaultRenderElement } from '../components/paper/default-render-element';
 
 import { mapLinkToAttributes } from '../state/data-mapping';
 import type { CanConnectOptions } from '../presets/can-connect';
@@ -159,17 +160,6 @@ function LinkItem({
   const linkContent = <RenderLink {...data} />;
   return createPortal(linkContent, portalElement);
 }
-
-/**
- * The default element if the user doesn't provide a renderElement function.
- * Renders `data.label` inside an {@link HTMLBox}.
- * @param data - the element's user data slice
- * @returns A JSX element rendering the label inside an {@link HTMLBox} with default styling.
- */
-const defaultRenderElement = (data: unknown) => {
-  const label = (data as { label?: string } | undefined)?.label;
-  return <HTMLBox>{label}</HTMLBox>;
-};
 /**
  * Creates and manages a React-backed JointJS paper instance lifecycle.
  * @param options - Hook options with paper settings and behavior overrides.
@@ -302,8 +292,20 @@ export function useCreatePortalPaper(
   const eventHandlers = useMemo(() => extractEventsFromPaperProps(paperOptions), [paperOptions]);
   useOnEvents(paperStore, eventHandlers, subscribeToPaperEvents);
 
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
+    // Wait for the live GraphStore instance before clearing SSR markup or
+    // mounting dia.Paper / deferred features (avoids building and immediately
+    // tearing down a throwaway paper during initial client hydration).
+    if (isSsrSnapshotStore(graphStore)) return;
+
     const hostElementForCreation = nodeRef?.current;
+
+    // Clear server-rendered SSR markup once before mounting the live paper,
+    // without touching React-owned children during client Fast Refresh (HMR).
+    if (hostElementForCreation?.dataset.jointSsr !== undefined) {
+      delete hostElementForCreation.dataset.jointSsr;
+      hostElementForCreation.replaceChildren();
+    }
 
     const { paperStore, remove } = graphStore.addPaper(id, {
       paperOptions: {
@@ -364,7 +366,7 @@ export function useCreatePortalPaper(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [graphStore, id]);
 
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!paper) {
       isReadyNotifiedRef.current = false;
       return;

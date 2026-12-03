@@ -1,5 +1,6 @@
+import { useIsomorphicLayoutEffect } from './use-isomorphic-layout-effect';
 /* eslint-disable react-hooks/exhaustive-deps */
-import { useContext, useLayoutEffect, useRef } from 'react';
+import { useContext, useRef } from 'react';
 import { useGraphStore } from './use-graph-store';
 import { useInternalData } from './use-stores';
 import { usePaperStore } from './use-paper';
@@ -337,7 +338,7 @@ export function useCreateFeature<T>(
   }
 
   // Create and register the feature (fires onAddFeature exactly once)
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (isPaperTarget && !paperStore) return;
 
     // Re-register cached feature if it was already created during render
@@ -381,7 +382,7 @@ export function useCreateFeature<T>(
   }, [graphStore, paperStore]);
 
   // Fire onLoad when feature instance becomes available
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!onLoad) return;
     if (isPaperTarget && !paperStore) return;
     if (!resolvedFeature) return;
@@ -392,7 +393,7 @@ export function useCreateFeature<T>(
   // Never fires on initial mount — onAddFeature handles creation.
   // resolvedFeature is intentionally NOT in deps to prevent spurious fires
   // when the feature instance first resolves (null → instance).
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!onUpdateFeature) return;
     if (isPaperTarget && !paperStore) return;
     if (!isMountedRef.current) {

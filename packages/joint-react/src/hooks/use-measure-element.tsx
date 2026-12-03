@@ -1,4 +1,5 @@
-import { useContext, useLayoutEffect, type RefObject } from 'react';
+import { useIsomorphicLayoutEffect } from './use-isomorphic-layout-effect';
+import { useContext, type RefObject } from 'react';
 import { CellIdContext } from '../context';
 import { useGraphStore } from './use-graph-store';
 import type { TransformElementLayout } from '../store/measurement';
@@ -151,7 +152,7 @@ export function useMeasureElement(
   }
   const size = useCell(selectElementSize);
 
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     const element = nodeRef.current;
     if (!element) return;
 
@@ -189,7 +190,7 @@ export function useMeasureElement(
   // The paper may route the links before React commits a measured size (the
   // application may flush the views from a measurement callback), so let
   // them resolve again against the committed content.
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (paper) graphStore.clearViewForElementAndLinks({ cellId: id, paper });
   }, [graphStore, id, paper, size]);
 

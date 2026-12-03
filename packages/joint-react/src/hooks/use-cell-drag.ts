@@ -1,4 +1,5 @@
-import { useLayoutEffect, useMemo } from 'react';
+import { useIsomorphicLayoutEffect } from './use-isomorphic-layout-effect';
+import { useMemo } from 'react';
 import { useSyncExternalStoreWithSelector } from 'use-sync-external-store/with-selector';
 import type { dia } from '@joint/core';
 import type { g } from '@joint/core';
@@ -102,7 +103,7 @@ export function useCellDrag(): CellDragState {
     return getCellDragState(paper);
   }, [paper]);
 
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!paper) return;
     return ensureCellDragListeners(paper);
   }, [paper]);

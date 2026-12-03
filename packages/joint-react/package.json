@@ -5,7 +5,9 @@
   "description": "React bindings and hooks for JointJS to build interactive diagrams and graphs.",
   "type": "module",
   "sideEffects": [
-    "dist/*.css"
+    "dist/*.css",
+    "dist/esm/server.js",
+    "dist/cjs/server.cjs"
   ],
   "main": "dist/esm/index.js",
   "module": "dist/esm/index.js",
@@ -69,6 +71,11 @@
       "import": "./dist/esm/internal.js",
       "require": "./dist/cjs/internal.cjs"
     },
+    "./server": {
+      "types": "./dist/types/server.d.ts",
+      "import": "./dist/esm/server.js",
+      "require": "./dist/cjs/server.cjs"
+    },
     "./styles.css": "./dist/styles.css"
   },
   "files": [
@@ -79,6 +86,7 @@
   ],
   "dependencies": {
     "@joint/core": "workspace:^",
+    "@joint/ssr": "workspace:^",
     "use-sync-external-store": "^1.6.0"
   },
   "peerDependencies": {

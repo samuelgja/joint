@@ -1,5 +1,5 @@
+import { useIsomorphicLayoutEffect } from '../../../hooks/use-isomorphic-layout-effect';
 import {
-  useLayoutEffect,
   useMemo,
   type ComponentType,
   type CSSProperties,
@@ -47,7 +47,7 @@ function SVGElementItemComponent(props: ElementItemProps) {
   const data = useCells(id, (cell) => cell?.data);
   const graphStore = useGraphStore();
   const { paper } = usePaper();
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     // Runs after the portal subtree's layout effects, so a `useMeasureElement`
     // inside `renderElement` has already registered with the size observer
     // (in HTML overlay mode this item follows `HTMLElementItem`, which renders

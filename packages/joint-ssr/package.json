@@ -1,0 +1,117 @@
+{
+  "name": "@joint/ssr",
+  "title": "JointJS SSR",
+  "version": "0.1.0",
+  "description": "Headless DOM and real SVG geometry shim for running JointJS in Node (server-side rendering).",
+  "type": "module",
+  "sideEffects": [
+    "./dist/install.js",
+    "./dist/install.cjs"
+  ],
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "homepage": "https://jointjs.com",
+  "author": {
+    "name": "client IO",
+    "url": "https://client.io"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/clientIO/joint.git",
+    "directory": "packages/joint-ssr"
+  },
+  "bugs": {
+    "url": "https://github.com/clientIO/joint/issues"
+  },
+  "license": "MPL-2.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "prepublishOnly": "echo \"Publishing via NPM is not allowed!\" && exit 1",
+    "prepack": "yarn run dist",
+    "dist": "yarn run build",
+    "build": "yarn run build-core && yarn run build-types",
+    "build-core": "vite build",
+    "build-types": "yarn run typecheck",
+    "typecheck": "yarn run typecheck-core",
+    "typecheck-core": "yarn run tsc",
+    "typecheck-test": "tsc -p ./test/jest/tsconfig.json",
+    "tsc": "tsc",
+    "test": "yarn run typecheck-test && jest -c ./test/jest/jest.config.cjs",
+    "lint": "eslint .",
+    "lint-fix": "yarn run lint --fix"
+  },
+  "files": [
+    "dist/",
+    "src/",
+    "./LICENSE",
+    "./README.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "require": "./dist/index.cjs",
+      "import": "./dist/index.js"
+    },
+    "./install": {
+      "types": "./dist/install.d.ts",
+      "require": "./dist/install.cjs",
+      "import": "./dist/install.js"
+    },
+    "./flag": {
+      "types": "./dist/flag.d.ts",
+      "require": "./dist/flag.cjs",
+      "import": "./dist/flag.js"
+    }
+  },
+  "peerDependencies": {
+    "@napi-rs/canvas": ">=0.1.0",
+    "happy-dom": ">=15.0.0",
+    "jsdom": ">=24.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@napi-rs/canvas": {
+      "optional": true
+    },
+    "happy-dom": {
+      "optional": true
+    },
+    "jsdom": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@babel/core": "^7.26.0",
+    "@babel/preset-env": "^7.26.0",
+    "@babel/preset-typescript": "^7.26.0",
+    "@jest/globals": "30.1.2",
+    "@joint/core": "workspace:~",
+    "@joint/eslint-config": "workspace:*",
+    "@napi-rs/canvas": "^0.1.0",
+    "@types/jsdom": "^21.1.7",
+    "@types/node": "^22.0.0",
+    "babel-jest": "30.1.2",
+    "eslint": "9.39.2",
+    "happy-dom": "^20.0.0",
+    "jest": "30.1.2",
+    "jsdom": "^26.1.0",
+    "typescript": "5.8.2",
+    "vite": "^7.3.1"
+  },
+  "volta": {
+    "node": "22.14.0",
+    "npm": "11.2.0",
+    "yarn": "4.18.0"
+  },
+  "keywords": [
+    "jointjs",
+    "svg",
+    "ssr",
+    "server-side-rendering",
+    "jsdom",
+    "happy-dom",
+    "node"
+  ]
+}

@@ -1,10 +1,15 @@
 import type { dia } from '@joint/core';
-import React, { forwardRef, memo, useImperativeHandle, useLayoutEffect, useRef } from 'react';
+import React, { forwardRef, memo, useImperativeHandle, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { PaperStoreContext } from '../../context';
 import { useCreatePortalPaper } from '../../hooks/use-create-portal-paper';
+import { useIsomorphicLayoutEffect } from '../../hooks/use-isomorphic-layout-effect';
+import { useServerPaperTree } from '../../hooks/use-server-paper-tree';
+import { isHydratingOrServer } from '../../utils/ssr';
 import type { PaperProps } from './paper.types';
 import { DEFAULT_PAPER_ID } from '../../mvc/paper';
+
+const EMPTY_SSR_HTML = { __html: '' };
 
 /**
  * Internal Paper implementation used by forwarded {@link Paper} component.
@@ -28,6 +33,15 @@ function PaperBase(
     className,
     isExternalPaper,
   });
+  // Latch SSR/hydration state on first render only (O(1) on subsequent renders,
+  // isolated per Paper, and React Compiler pure).
+  const [isInitialSsr] = useState(isHydratingOrServer);
+  const isServerSnapshot = !isReady && isInitialSsr;
+  const serverTree = useServerPaperTree({ paperId: id, isExternalPaper, props });
+  const hostStyle = useMemo<CSSProperties | undefined>(
+    () => (isServerSnapshot ? { position: 'relative', ...style } : style),
+    [isServerSnapshot, style]
+  );
 
   useImperativeHandle<dia.Paper | null, dia.Paper | null>(forwardedRef, () => paperRef.current);
 
@@ -40,7 +54,7 @@ function PaperBase(
   // the JSX attribute — React would rewrite the whole class attribute and wipe
   // the joint classes. Add the prop's tokens via classList instead; the effect
   // cleanup removes them again, so a changed prop swaps only its own tokens.
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     const element = paperHTMLElementRef.current;
     if (!element || !className) return;
     const tokens = className.split(/\s+/).filter(Boolean);
@@ -59,11 +73,39 @@ function PaperBase(
     );
   }
 
+  // On the server, render the full SVG React tree inline inside the host div.
+  // When hydrating an SSR-rendered host (`isInitialSsrRef.current && !serverTree`),
+  // keep the same stable `EMPTY_SSR_HTML` reference on the host div across all
+  // client renders so React never clears `dia.Paper`'s imperatively mounted SVG
+  // when transitioning from hydration to live mode. `content` is an array of
+  // portals targeting nodes inside `paper.el`, so rendering it as a sibling keeps
+  // the host div strictly unmanaged by React.
+  if (isInitialSsr && serverTree === undefined) {
+    return (
+      <PaperStoreContext.Provider value={paperStore ?? null}>
+        <div
+          ref={paperHTMLElementRef}
+          style={hostStyle}
+          data-joint-ssr={isServerSnapshot ? 'true' : undefined}
+          suppressHydrationWarning
+          dangerouslySetInnerHTML={EMPTY_SSR_HTML}
+        />
+        {isReady ? content : null}
+        {portaledChildren}
+      </PaperStoreContext.Provider>
+    );
+  }
+
   return (
     <PaperStoreContext.Provider value={paperStore ?? null}>
       {/* className intentionally NOT passed — see the classList effect above. */}
-      <div ref={paperHTMLElementRef} style={style}>
-        {isReady && content}
+      <div
+        ref={paperHTMLElementRef}
+        style={hostStyle}
+        data-joint-ssr={isServerSnapshot ? 'true' : undefined}
+        suppressHydrationWarning
+      >
+        {serverTree ?? (isReady ? content : null)}
       </div>
       {portaledChildren}
     </PaperStoreContext.Provider>

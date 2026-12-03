@@ -1,4 +1,4 @@
-import { useLayoutEffect } from 'react';
+import { useIsomorphicLayoutEffect } from './use-isomorphic-layout-effect';
 import type { mvc } from '@joint/core';
 import { useLatestRef } from './use-latest-ref';
 
@@ -50,7 +50,7 @@ export function useOnEvents<Target, HandlerMap extends Partial<mvc.EventMap>>(
 
   const activeEventSignature = getActiveEventSignature(handlers);
 
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!target) return;
     const liveHandlers: Partial<mvc.EventMap> = {};
     for (const eventName of Object.keys(handlersRef.current)) {
