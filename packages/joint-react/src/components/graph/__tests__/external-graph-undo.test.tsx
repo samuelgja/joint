@@ -47,7 +47,7 @@ function createExternalGraph(): dia.Graph {
 /**
  * CommandManager-style undo of a delete: re-add the removed cells from their
  * stored JSON inside a plain batch — byte-identical to what was removed,
- * which is exactly what makes `mergeCellRecord` hit its identity fast-path
+ * which is exactly what would make the record store skip it as unchanged
  * if a stale record survived the delete.
  */
 function undoDelete(graph: dia.Graph, cells: dia.Cell.JSON[]): void {
@@ -209,7 +209,7 @@ describe('external graph — undo of a delete (element with a link)', () => {
 
   it('undo still paints after a stale layout:update raced the delete', async () => {
     // Full customer symptom: stale record present → undo re-adds the
-    // byte-identical cell → mergeCellRecord identity fast-path → no version
+    // byte-identical cell → skipped as an unchanged record → no version
     // bump, no membership change → renderElement never called, link hidden.
     const graph = createExternalGraph();
     graph.addCells([elementJSON('e1'), elementJSON('e2', 100, 0), linkJSON('l1', 'e1', 'e2')]);

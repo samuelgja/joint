@@ -411,8 +411,8 @@ describe('graphProjection — link propagation', () => {
     // links, but their structural content (source/target/data/style/…) is
     // unchanged — the element move only affects the link's rendered
     // geometry, which `LinkView` computes at paint time, not stored on the
-    // record. `mergeCellRecord`'s fast path detects the no-op change and
-    // returns the previous reference, so subscribers do not re-render on
+    // record. The link's record is its immutable attributes, which the move
+    // does not touch, so it keeps its reference, so subscribers do not re-render on
     // connected-element moves and React bails out via `Object.is` in
     // `useSyncExternalStore`.
     const { graph, view } = setup();

@@ -432,7 +432,9 @@ QUnit.module('routers', function(hooks) {
 
         var called = 0;
 
-        l.set('router', function(oldVertices) {
+        // A function passed to `set(key, fn)` is an updater; return the
+        // router function from it to store the function itself.
+        l.set('router', () => function(oldVertices) {
             assert.deepEqual(oldVertices, []);
             called += 1;
             return oldVertices;

@@ -3,6 +3,44 @@ import { elementPorts } from './element-ports';
 import type { dia } from '@joint/core';
 import type { ElementPort } from './element-ports';
 
+/** The native ports {@link elementPorts} generates. */
+type GeneratedPorts = ReturnType<typeof elementPorts>;
+
+/** Records are immutable; an absent `portStyle` shares this key object. */
+const NO_PORT_STYLE: object = {};
+
+/**
+ * Native ports generated per `portMap` and `portStyle` pair. Records are
+ * immutable, so the same pair always yields the same ports — and returning
+ * the same reference keeps a sync from reporting a `ports` change that did
+ * not happen.
+ */
+const portsByPortMap = new WeakMap<object, WeakMap<object, GeneratedPorts>>();
+
+/**
+ * Expands a `portMap` into native ports, once per `portMap` / `portStyle` pair.
+ * @param portMap - The ports keyed by id.
+ * @param portStyle - Shared styling merged into every port.
+ * @returns The native ports; the same reference for the same inputs.
+ */
+function cachedElementPorts(
+  portMap: Record<string, ElementPort>,
+  portStyle: Partial<ElementPort> | undefined
+): GeneratedPorts {
+  let byStyle = portsByPortMap.get(portMap);
+  if (!byStyle) {
+    byStyle = new WeakMap();
+    portsByPortMap.set(portMap, byStyle);
+  }
+  const styleKey = portStyle ?? NO_PORT_STYLE;
+  let ports = byStyle.get(styleKey);
+  if (!ports) {
+    ports = elementPorts(portMap, portStyle);
+    byStyle.set(styleKey, ports);
+  }
+  return ports;
+}
+
 /**
  * React-side declarative fields the preset adds on top of `dia.Element.Attributes`.
  * Composed orthogonally into both `ElementAttributes` (preset input) and
@@ -78,7 +116,7 @@ export function elementAttributes(element: ElementAttributes): dia.Element.Attri
     if (ports) {
       throw new Error('Cannot use both "portMap" and "ports" on the same element.');
     }
-    attributes.ports = elementPorts(portMap, element.portStyle);
+    attributes.ports = cachedElementPorts(portMap, element.portStyle);
     attributes.portMap = portMap;
   } else if (ports) {
     attributes.ports = ports;

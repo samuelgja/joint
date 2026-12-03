@@ -8,11 +8,14 @@ import { elementAttributes } from '../../presets/element-attributes';
  * @param attributes
  */
 function ensureDefaults(attributes: dia.Element.JSONInit): dia.Element.JSONInit {
-  const { position, size } = attributes;
-  if (position !== undefined) {
+  // JavaScript callers may pass partial values, whatever the types say.
+  const { position, size }: { position?: Partial<dia.Point>; size?: Partial<dia.Size> } = attributes;
+  // Records are immutable and compared by reference: a complete position or
+  // size keeps its reference, so a sync does not report a change it did not make.
+  if (position && (position.x === undefined || position.y === undefined)) {
     attributes.position = { x: position.x ?? 0, y: position.y ?? 0 };
   }
-  if (size !== undefined) {
+  if (size && (size.width === undefined || size.height === undefined)) {
     attributes.size = { width: size.width ?? 0, height: size.height ?? 0 };
   }
   attributes.angle ??= 0;

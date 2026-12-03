@@ -138,7 +138,7 @@ QUnit.module('cell', function(hooks) {
             const testArray7 = [4,5];
             const rect7 = new Rect({ array: testArray7 }, { mergeArrays: false });
             assert.deepEqual(rect7.get('array'), testArray7, 'mergeArrays=false does not merge arrays');
-            assert.notEqual(rect7.get('array'), testArray7, 'should not be the same array instance');
+            assert.strictEqual(rect7.get('array'), testArray7, 'records are immutable, so the array is shared, not copied');
         });
 
         QUnit.test('cellDefaultsMergeStrategy config', function(assert) {
@@ -313,58 +313,55 @@ QUnit.module('cell', function(hooks) {
 
         var /** @type joint.dia.Cell */
             el;
-        var attributes;
-
+        // Records are immutable: read the current one after every write.
         hooks.beforeEach(function() {
-            el = new joint.dia.Element();
-            attributes = el.attributes;
-            attributes.attrs = {};
+            el = new joint.dia.Element({ attrs: {}});
         });
 
         QUnit.module('removeProp', function(hooks) {
 
             QUnit.test('remove single property', function(assert) {
 
-                attributes.a = 'aaa';
+                el.set({ a: 'aaa' });
                 el.removeProp('a');
-                assert.notOk(attributes.hasOwnProperty('a'));
+                assert.notOk(el.attributes.hasOwnProperty('a'));
             });
 
             QUnit.test('remove nested property', function(assert) {
 
-                attributes.a = [{ aa: 'aa' }, { bb: 'bb', cc: 'cc' }];
+                el.set({ a: [{ aa: 'aa' }, { bb: 'bb', cc: 'cc' }] });
                 el.removeProp('a/1/bb');
-                assert.deepEqual(attributes.a[0], { aa: 'aa' });
-                assert.deepEqual(attributes.a[1], { cc: 'cc' });
+                assert.deepEqual(el.attributes.a[0], { aa: 'aa' });
+                assert.deepEqual(el.attributes.a[1], { cc: 'cc' });
             });
 
             QUnit.test('remove non-existing top-level property', function(assert) {
 
                 el.removeProp('a/b/c');
-                assert.equal(attributes.a, undefined);
+                assert.equal(el.attributes.a, undefined);
             });
 
             QUnit.module('define path as an array', function(hooks) {
 
                 QUnit.test('remove item from array', function(assert) {
 
-                    attributes.a = [{ aa: 'aa' }, { bb: 'bb', cc: 'cc' }];
+                    el.set({ a: [{ aa: 'aa' }, { bb: 'bb', cc: 'cc' }] });
                     el.removeProp(['a', 1, 'bb']);
-                    assert.deepEqual(attributes.a[0], { aa: 'aa' });
-                    assert.deepEqual(attributes.a[1], { cc: 'cc' });
+                    assert.deepEqual(el.attributes.a[0], { aa: 'aa' });
+                    assert.deepEqual(el.attributes.a[1], { cc: 'cc' });
                 });
 
                 QUnit.test('remove single property', (assert) => {
 
-                    attributes.a = 'aaa';
+                    el.set({ a: 'aaa' });
                     el.removeProp(['a']);
-                    assert.notOk(attributes.hasOwnProperty('a'));
-                    assert.notOk(attributes.hasOwnProperty('0'));
+                    assert.notOk(el.attributes.hasOwnProperty('a'));
+                    assert.notOk(el.attributes.hasOwnProperty('0'));
                 });
 
                 QUnit.test('remove single property - options are passed', (assert) => {
 
-                    attributes.a = 'aaa';
+                    el.set({ a: 'aaa' });
                     const changeSpy = sinon.spy();
                     el.on('change', changeSpy);
                     el.removeProp(['a'], { test: true });
@@ -377,24 +374,24 @@ QUnit.module('cell', function(hooks) {
 
             QUnit.test('path as array - set array item', function(assert) {
                 el.attr(['array', 123], 'property');
-                assert.ok(_.isArray(attributes.attrs.array));
-                assert.equal(attributes.attrs.array[123], 'property');
+                assert.ok(_.isArray(el.attributes.attrs.array));
+                assert.equal(el.attributes.attrs.array[123], 'property');
             });
 
             QUnit.test('path as array - set object property', function(assert) {
                 el.attr(['object', '123'], 'property');
-                assert.deepEqual(attributes.attrs.object,  { '123': 'property' });
+                assert.deepEqual(el.attributes.attrs.object,  { '123': 'property' });
             });
 
             QUnit.test('set attr as an object', function(assert) {
                 el.attr({ 'object': { '123': 'property' }});
-                assert.deepEqual(attributes.attrs.object,  { '123': 'property' });
+                assert.deepEqual(el.attributes.attrs.object,  { '123': 'property' });
             });
 
             QUnit.test('get object property', function(assert) {
-                attributes.attrs.object = {
+                el.set('attrs', Object.assign({}, el.attributes.attrs, { 'object': {
                     '123': 'property'
-                };
+                }}));
                 assert.equal(el.attr('object/123'), 'property');
             });
         });
@@ -403,31 +400,31 @@ QUnit.module('cell', function(hooks) {
 
             QUnit.test('path defines as array', function(assert) {
 
-                attributes.attrs.a = {
+                el.set('attrs', Object.assign({}, el.attributes.attrs, { 'a': {
                     b: {
                         c: 'deep_c'
                     }
-                };
-                attributes.attrs.c = 'root_c';
-                attributes.attrs.b = 'root_b';
+                }}));
+                el.set('attrs', Object.assign({}, el.attributes.attrs, { 'c': 'root_c' }));
+                el.set('attrs', Object.assign({}, el.attributes.attrs, { 'b': 'root_b' }));
                 el.removeAttr(['a', 'b', 'c']);
-                assert.deepEqual(attributes.attrs, { a: { b: {}}, b: 'root_b', c: 'root_c' }, 'deep_c is removed');
+                assert.deepEqual(el.attributes.attrs, { a: { b: {}}, b: 'root_b', c: 'root_c' }, 'deep_c is removed');
             });
 
             QUnit.test('path defines as array - delimiter in name', function(assert) {
 
-                attributes.attrs['a/b'] = {
+                el.set('attrs', Object.assign({}, el.attributes.attrs, { 'a/b': {
                     c: 'deep_c'
-                };
-                attributes.attrs.c = 'root_c';
-                attributes.attrs.b = 'root_b';
+                }}));
+                el.set('attrs', Object.assign({}, el.attributes.attrs, { 'c': 'root_c' }));
+                el.set('attrs', Object.assign({}, el.attributes.attrs, { 'b': 'root_b' }));
                 el.removeAttr(['a/b', 'c']);
-                assert.deepEqual(attributes.attrs, { 'a/b': {} , b: 'root_b', c: 'root_c' }, 'deep_c is removed');
+                assert.deepEqual(el.attributes.attrs, { 'a/b': {} , b: 'root_b', c: 'root_c' }, 'deep_c is removed');
             });
 
             QUnit.test('path defines as array - options are passed', (assert) => {
 
-                attributes.attrs.a = { b: 'b' };
+                el.set('attrs', Object.assign({}, el.attributes.attrs, { 'a': { b: 'b' }}));
                 const changeSpy = sinon.spy();
                 el.on('change', changeSpy);
                 el.removeAttr(['a', 'b'], { test: true });
@@ -436,15 +433,15 @@ QUnit.module('cell', function(hooks) {
 
             QUnit.test('path defines as string', function(assert) {
 
-                attributes.attrs.a = {
+                el.set('attrs', Object.assign({}, el.attributes.attrs, { 'a': {
                     b: {
                         c: 'deep_c'
                     }
-                };
-                attributes.attrs.c = 'root_c';
-                attributes.attrs.b = 'root_b';
+                }}));
+                el.set('attrs', Object.assign({}, el.attributes.attrs, { 'c': 'root_c' }));
+                el.set('attrs', Object.assign({}, el.attributes.attrs, { 'b': 'root_b' }));
                 el.removeAttr('a/b/c');
-                assert.deepEqual(attributes.attrs, { a: { b: {}}, b: 'root_b', c: 'root_c' }, 'deep_c is removed');
+                assert.deepEqual(el.attributes.attrs, { a: { b: {}}, b: 'root_b', c: 'root_c' }, 'deep_c is removed');
             });
         });
     });
@@ -453,18 +450,15 @@ QUnit.module('cell', function(hooks) {
 
         var /** @type joint.dia.Cell */
             el;
-        var attrs;
-
         hooks.beforeEach(function() {
 
             el = new joint.shapes.standard.Rectangle();
-            attrs = el.attributes;
         });
 
         QUnit.test('empty key', function(assert) {
 
             el.prop('', 'john');
-            assert.equal(attrs[''], 'john');
+            assert.equal(el.attributes[''], 'john');
             assert.equal(el.prop(''), 'john');
         });
 
@@ -474,10 +468,10 @@ QUnit.module('cell', function(hooks) {
 
                 el.prop('array/123', 'index');
 
-                assert.ok(_.isArray(attrs.array));
+                assert.ok(_.isArray(el.attributes.array));
 
-                assert.equal(attrs.array.length, 124);
-                assert.equal(attrs.array[123], 'index');
+                assert.equal(el.attributes.array.length, 124);
+                assert.equal(el.attributes.array[123], 'index');
             });
 
             QUnit.test('path as array', function(assert) {
@@ -498,8 +492,8 @@ QUnit.module('cell', function(hooks) {
 
                 el.prop('mylist/0/data/0/value', 50);
 
-                assert.ok(attrs.hasOwnProperty('mylist'));
-                assert.equal(attrs.mylist[0].data[0].value, 50);
+                assert.ok(el.attributes.hasOwnProperty('mylist'));
+                assert.equal(el.attributes.mylist[0].data[0].value, 50);
 
                 assert.equal(el.prop('mylist/0/data/0/value'), 50);
             });
@@ -508,8 +502,8 @@ QUnit.module('cell', function(hooks) {
 
                 el.prop(['mylist', 0, 'data', 0, 'value'], 50);
 
-                assert.ok(attrs.hasOwnProperty('mylist'));
-                assert.equal(attrs.mylist[0].data[0].value, 50);
+                assert.ok(el.attributes.hasOwnProperty('mylist'));
+                assert.equal(el.attributes.mylist[0].data[0].value, 50);
 
                 assert.equal(el.prop('mylist/0/data/0/value'), 50);
             });
@@ -520,8 +514,8 @@ QUnit.module('cell', function(hooks) {
             QUnit.test('path as string', function(assert) {
 
                 el.prop('name/first', 'john');
-                assert.ok(attrs.hasOwnProperty('name'));
-                assert.equal(attrs.name.first, 'john');
+                assert.ok(el.attributes.hasOwnProperty('name'));
+                assert.equal(el.attributes.name.first, 'john');
                 assert.equal(el.prop('name/first'), 'john');
 
                 el.prop('name/second', 'doe');
@@ -532,8 +526,8 @@ QUnit.module('cell', function(hooks) {
             QUnit.test('path and value as object', function(assert) {
 
                 el.prop({ name: { first: 'john' }});
-                assert.ok(attrs.hasOwnProperty('name'));
-                assert.equal(attrs.name.first, 'john');
+                assert.ok(el.attributes.hasOwnProperty('name'));
+                assert.equal(el.attributes.name.first, 'john');
                 assert.equal(el.prop('name/first'), 'john');
 
                 el.prop({ name: { second: 'doe' }});
@@ -568,8 +562,8 @@ QUnit.module('cell', function(hooks) {
             QUnit.test('path as top-level attribute name and value as object', function(assert) {
 
                 el.prop('name', { first: 'john' });
-                assert.ok(attrs.hasOwnProperty('name'));
-                assert.equal(attrs.name.first, 'john');
+                assert.ok(el.attributes.hasOwnProperty('name'));
+                assert.equal(el.attributes.name.first, 'john');
                 assert.equal(el.prop('name/first'), 'john');
 
                 el.prop('name', { second: 'doe' });
@@ -580,8 +574,8 @@ QUnit.module('cell', function(hooks) {
             QUnit.test('path as top-level attribute name and value as object (rewrite)', function(assert) {
 
                 el.prop('name', { first: 'john' }, { rewrite: true });
-                assert.ok(attrs.hasOwnProperty('name'));
-                assert.equal(attrs.name.first, 'john');
+                assert.ok(el.attributes.hasOwnProperty('name'));
+                assert.equal(el.attributes.name.first, 'john');
                 assert.equal(el.prop('name/first'), 'john');
 
                 el.prop('name', { second: 'doe' }, { rewrite: true });
@@ -593,7 +587,7 @@ QUnit.module('cell', function(hooks) {
 
                 el.prop(['object'], 'property');
 
-                assert.equal(attrs.object, 'property');
+                assert.equal(el.attributes.object, 'property');
                 assert.equal(el.prop('object'), 'property');
             });
 
@@ -601,9 +595,9 @@ QUnit.module('cell', function(hooks) {
 
                 el.prop(['object', '123'], 'property');
 
-                assert.ok(_.isPlainObject(attrs.object));
-                assert.ok(attrs.object.hasOwnProperty('123'));
-                assert.equal(attrs.object['123'], 'property');
+                assert.ok(_.isPlainObject(el.attributes.object));
+                assert.ok(el.attributes.object.hasOwnProperty('123'));
+                assert.equal(el.attributes.object['123'], 'property');
 
                 assert.equal(el.prop('object/123'), 'property');
             });
@@ -612,9 +606,9 @@ QUnit.module('cell', function(hooks) {
 
                 el.prop(['ob/ject', '123'], 'property');
 
-                assert.ok(_.isPlainObject(attrs['ob/ject']));
-                assert.ok(attrs['ob/ject'].hasOwnProperty('123'));
-                assert.equal(attrs['ob/ject']['123'], 'property');
+                assert.ok(_.isPlainObject(el.attributes['ob/ject']));
+                assert.ok(el.attributes['ob/ject'].hasOwnProperty('123'));
+                assert.equal(el.attributes['ob/ject']['123'], 'property');
 
                 assert.equal(el.prop(['ob/ject', '123']), 'property');
             });

@@ -5,7 +5,6 @@ import {
     clone,
     defaults,
     has,
-    isEqual,
     isEmpty,
     result,
     uniqueId
@@ -87,11 +86,17 @@ assign(Model.prototype, Events, {
         if (key == null) return this;
 
         // Handle both `"key", value` and `{key: value}` -style arguments.
+        // Like React's `setState`, a single-key `set(key, fn)` calls `fn`
+        // with the current value and stores its result (an updater). Store a
+        // function value by returning it from an updater: `set(key, () => fn)`.
+        // The object form `set({ key: value })` always stores plain values,
+        // so whole records (which may hold functions) pass through unchanged.
         var attrs;
         if (typeof key === 'object') {
             attrs = key;
             options = val;
         } else {
+            if (typeof val === 'function') val = val(this.attributes[key]);
             (attrs = {})[key] = val;
         }
 
@@ -108,25 +113,38 @@ assign(Model.prototype, Events, {
         this._changing = true;
 
         if (!changing) {
-            this._previousAttributes = clone(this.attributes);
+            // Attribute records are immutable: the previous record is kept
+            // by reference instead of being copied.
+            this._previousAttributes = this.attributes;
             this.changed = {};
         }
 
         var current = this.attributes;
         var changed = this.changed;
         var prev    = this._previousAttributes;
+        var next    = current;
 
         // For each `set` attribute, update or delete the current value.
+        // Values are compared by reference (`Object.is`), as React compares
+        // state: a new object is a change even when its content is equal.
         for (var attr in attrs) {
             val = attrs[attr];
-            if (!isEqual(current[attr], val)) changes.push(attr);
-            if (!isEqual(prev[attr], val)) {
+            var isPresent = attr in current;
+            var isValueChange = unset ? current[attr] !== undefined : !Object.is(current[attr], val);
+            if (isValueChange) changes.push(attr);
+            // A key can need writing without a value change, e.g. storing an
+            // explicit `undefined` or removing a key that holds `undefined`.
+            if (isValueChange || (unset ? isPresent : !isPresent)) {
+                if (next === current) next = assign({}, current);
+                unset ? delete next[attr] : next[attr] = val;
+            }
+            if (unset ? prev[attr] !== undefined : !Object.is(prev[attr], val)) {
                 changed[attr] = val;
             } else {
                 delete changed[attr];
             }
-            unset ? delete current[attr] : current[attr] = val;
         }
+        current = this.attributes = next;
 
         // Update the `id`.
         if (this.idAttribute in attrs) {
@@ -193,7 +211,7 @@ assign(Model.prototype, Events, {
         var hasChanged;
         for (var attr in diff) {
             var val = diff[attr];
-            if (isEqual(old[attr], val)) continue;
+            if (Object.is(old[attr], val)) continue;
             changed[attr] = val;
             hasChanged = true;
         }

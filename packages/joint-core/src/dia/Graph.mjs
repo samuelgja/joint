@@ -11,6 +11,7 @@ import { config } from '../config/index.mjs';
 import { CELL_MARKER } from './symbols.mjs';
 import { GraphTopologyIndex } from './GraphTopologyIndex.mjs';
 import { GraphHierarchyIndex } from './GraphHierarchyIndex.mjs';
+import { AppOwnedCells } from './AppOwnedCells.mjs';
 
 // The ID of the default graph layer.
 const DEFAULT_LAYER_ID = 'cells';
@@ -87,6 +88,14 @@ export const Graph = Model.extend({
         this.hierarchyIndex = new GraphHierarchyIndex({ layerCollection });
 
         this._batches = {};
+
+        // An app-owned cells container: the app keeps the (immutable) array
+        // of records, the graph keeps its cells and indexes in step with it.
+        this._appOwnedCells = null;
+        if (typeof options.getCells === 'function') {
+            this._appOwnedCells = new AppOwnedCells(this, options.getCells, options.onChange);
+            this._appOwnedCells.sync();
+        }
     },
 
     /**
@@ -297,7 +306,9 @@ export const Graph = Model.extend({
                     // (the cell is not part of graph yet)
                     cellInit.set('z', zIndex, opt);
                 } else {
-                    cellAttributes.z = zIndex;
+                    // Records are immutable: return a new record with the
+                    // z-index instead of writing into the caller's object.
+                    return Object.assign({}, cellAttributes, { z: zIndex });
                 }
             }
         }
@@ -321,8 +332,8 @@ export const Graph = Model.extend({
             return this.addCells(cellInit, options);
         }
 
-        this._prepareCell(cellInit, { ...options, ensureZIndex: true });
-        this.layerCollection.addCellToLayer(cellInit, this.getCellLayerId(cellInit), options);
+        const preparedCellInit = this._prepareCell(cellInit, { ...options, ensureZIndex: true });
+        this.layerCollection.addCellToLayer(preparedCellInit, this.getCellLayerId(preparedCellInit), options);
 
         return this;
     },
@@ -533,6 +544,14 @@ export const Graph = Model.extend({
      * @description Synchronize the graph cells with the provided array of cells (models or attributes).
      */
     syncCells: function(cellInits, opt = {}) {
+
+        // With `getCells`, `syncCells()` reads the app's array. The same array
+        // as last time is skipped in O(1); otherwise records are reconciled
+        // by reference.
+        if (cellInits === undefined && this._appOwnedCells) {
+            this._appOwnedCells.sync(opt);
+            return;
+        }
 
         const batchName = 'sync-cells';
         const { remove = false, ...setOpt } = opt;

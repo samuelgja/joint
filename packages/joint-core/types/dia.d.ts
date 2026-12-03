@@ -262,6 +262,20 @@ export namespace Graph {
 
     type ElementGeometryCallback = (args: ElementGeometryCallbackArgs) => g.Shape | null;
 
+    /** The ids of the cells an edit made through the graph added, changed or removed. */
+    interface CellsChanges {
+        added: Cell.ID[];
+        changed: Cell.ID[];
+        removed: Cell.ID[];
+    }
+
+    /**
+     * Receives the next array of records after edits made through the graph
+     * (one call per outermost batch, or per task outside a batch).
+     * Records that did not change keep their reference.
+     */
+    type CellsChangeCallback = (nextCells: Array<CellInit>, changes: CellsChanges) => void;
+
     interface ConnectionOptions extends Cell.EmbeddableOptions {
         inbound?: boolean;
         outbound?: boolean;
@@ -371,6 +385,14 @@ export class Graph<A extends ObjectHash = Graph.Attributes, S = ModelSetOptions>
         layerNamespace?: any,
         ignoreLayers?: boolean,
         getElementGeometry?: Graph.ElementGeometryCallback,
+        /**
+         * Makes the cells container app-owned: returns the app's current,
+         * immutable array of records. The same array means no change.
+         * `graph.syncCells()` (without arguments) brings the graph in step with it.
+         */
+        getCells?: () => Array<Graph.CellInit>,
+        /** Receives the next array of records after edits made through the graph. */
+        onChange?: Graph.CellsChangeCallback,
         /** @deprecated use cellNamespace instead */
         cellModel?: typeof Cell
     });
@@ -418,6 +440,8 @@ export class Graph<A extends ObjectHash = Graph.Attributes, S = ModelSetOptions>
 
     /** Renders the value as it is. For untrusted data, see {@link https://github.com/clientIO/joint/blob/master/SECURITY.md#untrusted-data | Untrusted Data}. */
     syncCells(cells: Array<Graph.CellInit>, opt?: Graph.SyncCellOptions): void;
+    /** With `getCells`: brings the graph in step with the app's current array. */
+    syncCells(cells?: undefined, opt?: Graph.SyncCellOptions): void;
 
     addLayer(layerInit: Graph.LayerInit, opt?: Graph.InsertLayerOptions): void;
 

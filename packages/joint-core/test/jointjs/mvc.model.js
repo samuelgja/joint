@@ -281,7 +281,8 @@ QUnit.module('joint.mvc.Model', function(hooks) {
     });
 
     QUnit.test('setting an object', function(assert) {
-        assert.expect(1);
+        // Values are compared by reference, as React compares state.
+        assert.expect(2);
         var model = new joint.mvc.Model({
             custom: { foo: 1 }
         });
@@ -289,7 +290,7 @@ QUnit.module('joint.mvc.Model', function(hooks) {
             assert.ok(1);
         });
         model.set({
-            custom: { foo: 1 } // no change should be fired
+            custom: { foo: 1 } // a new object is a change, even when equal
         });
         model.set({
             custom: { foo: 2 } // change event should be fired
@@ -834,10 +835,14 @@ QUnit.module('joint.mvc.Model', function(hooks) {
         assert.deepEqual(changes, ['a', 'a']);
     });
 
-    QUnit.test('#1943 change calculations should use _.isEqual', function(assert) {
-        var model = new joint.mvc.Model({ a: { key: 'value' }});
-        model.set('a', { key: 'value' }, { silent: true });
-        assert.equal(model.changedAttributes(), false);
+    QUnit.test('change calculations compare values by reference', function(assert) {
+        var value = { key: 'value' };
+        var model = new joint.mvc.Model({ a: value });
+        model.set('a', value, { silent: true });
+        assert.equal(model.changedAttributes(), false, 'the same reference is no change');
+        var equalValue = { key: 'value' };
+        model.set('a', equalValue, { silent: true });
+        assert.deepEqual(model.changedAttributes(), { a: equalValue }, 'a new equal object is a change');
     });
 
     QUnit.test('#1964 - final `change` event is always fired, regardless of interim changes', function(assert) {

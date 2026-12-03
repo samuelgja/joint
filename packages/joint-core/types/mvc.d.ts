@@ -281,6 +281,11 @@ export class Model<T extends ObjectHash = any, S = ModelSetOptions, E = any> ext
      *    super.set("name", value);
      * }
      */
+    /**
+     * Like React's `setState(prev => next)`: a function is called with the
+     * current value and its result is stored. To store a function value,
+     * return it from the updater (`set(key, () => fn)`) or use the object form.
+     */
     set<A extends _StringKey<T>>(attributeName: A, value?: T[A], options?: S): this;
     set(attributeName: Partial<T>, options?: S): this;
     set<A extends _StringKey<T>>(attributeName: A | Partial<T>, value?: T[A] | S, options?: S): this;

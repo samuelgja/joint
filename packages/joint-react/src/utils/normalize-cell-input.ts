@@ -6,7 +6,7 @@ import type {
   CellInput,
   CellRef,
 } from '../types/cell.types';
-import { toCellRecord } from '../state/data-mapping/cell-record-merge';
+import { toCellRecord } from '../state/data-mapping/cell-record';
 import { mapCellToAttributes } from '../state/data-mapping/cell-mapper';
 
 /**

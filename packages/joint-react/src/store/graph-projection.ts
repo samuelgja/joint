@@ -2,7 +2,7 @@ import { type dia } from '@joint/core';
 import type { ElementJSONInit, LinkJSONInit, CellId } from '../types/cell.types';
 import { graphChanges, type UpdateGraphOptions } from './graph-changes';
 import { asReadonlyContainer, createContainer, type ContainerChangeSet } from './state-container';
-import { mergeCellRecord, toCellRecord } from '../state/data-mapping/cell-record-merge';
+import { toCellRecord } from '../state/data-mapping/cell-record';
 import type { LayerRecord } from '../types/layer.types';
 import { readLayerRecords } from './layers';
 
@@ -161,16 +161,15 @@ export function graphProjection<
   }
 
   /**
-   * Merge a graph cell into the pending container set, preserving sub-ref
-   * identity. Returns the merged record, or `undefined` when nothing observable
-   * changed (the merge returned the previous reference) so callers skip the
-   * incremental bookkeeping too — the same "unchanged → no notify" fast path the
-   * mutable container had.
+   * Stage a graph cell's record in the pending container set. The record is the
+   * cell's own immutable attributes (see `toCellRecord`), so an unchanged cell
+   * yields the same reference and is skipped — no copy, no comparison of its
+   * content. Returns the record, or `undefined` when nothing changed.
    */
   function stageWrite(cell: dia.Cell, isAdd: boolean): Element | Link | undefined {
     const { id } = cell;
     const previous = currentRecord(id);
-    const merged = mergeCellRecord<Element, Link>(previous, toCellRecord<Element, Link>(cell));
+    const merged = toCellRecord<Element, Link>(cell);
     if (merged === previous) return undefined;
     pendingRemoved.delete(id);
     if (isAdd || pendingAdded.has(id)) pendingAdded.set(id, merged);

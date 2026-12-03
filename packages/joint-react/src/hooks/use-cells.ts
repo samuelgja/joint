@@ -9,7 +9,7 @@ import { isCollection } from '../utils/is';
 import { subscribeToCollection } from '../utils/collection-subscription';
 import { parseUseCellsArgs } from './use-cells.utils';
 import { warnUnstableSelector } from '../utils/dev-warnings';
-import { toCellRecord } from '../state/data-mapping/cell-record-merge';
+import { toCellRecord } from '../state/data-mapping/cell-record';
 
 // ── Types ───────────────────────────────────────────────────────────────────
 

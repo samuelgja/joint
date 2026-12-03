@@ -184,7 +184,7 @@ export const Link = Cell.extend({
         var localRouter = isRouterProvided ? name : { name: name, args: args };
         var localOpt = isRouterProvided ? args : opt;
 
-        return this.set('router', localRouter, localOpt);
+        return this.set({ router: localRouter }, localOpt);
     },
 
     connector: function(name, args, opt) {
@@ -204,7 +204,7 @@ export const Link = Cell.extend({
         var localConnector = isConnectorProvided ? name : { name: name, args: args };
         var localOpt = isConnectorProvided ? args : opt;
 
-        return this.set('connector', localConnector, localOpt);
+        return this.set({ connector: localConnector }, localOpt);
     },
 
     // Labels API
