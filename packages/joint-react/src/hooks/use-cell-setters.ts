@@ -2,6 +2,7 @@ import { useCallback } from 'react';
 import type { dia } from '@joint/core';
 import { useGraphStore } from './use-graph-store';
 import { mapCellToAttributes } from '../state/data-mapping';
+import { toCellRecord } from '../state/data-mapping/cell-record-merge';
 import type {
   ElementJSONInit,
   LinkJSONInit,
@@ -11,7 +12,7 @@ import type {
   CellCollection,
   CellRefList,
 } from '../types/cell.types';
-import { type ArrayUpdate } from '../store/state-container';
+import { type ArrayUpdate } from '../store/atom';
 import { cellInputToRecord, cellInputToModel } from '../utils/normalize-cell-input';
 import { warnMissingSetterCell } from '../utils/dev-warnings';
 
@@ -104,12 +105,12 @@ export function useSetCell<
       // missing cell warns and no-ops.
       if (typeof argument2 === 'function') {
         const id = argument1 as CellId | null | undefined;
-        const previous = isMissingId(id) ? undefined : store.graphProjection.cells.get(id);
         const diaCell = isMissingId(id) ? undefined : graph.getCell(id);
-        if (!previous || !diaCell) {
+        if (!diaCell) {
           warnMissingSetterCell('setCell', id);
           return;
         }
+        const previous = toCellRecord<Element, Link>(diaCell);
         writeMergedCell(diaCell, previous, argument2(previous), graph, argument3);
         return;
       }
@@ -123,15 +124,14 @@ export function useSetCell<
         warnMissingSetterCell('setCell', next.id);
         return;
       }
-      const previous = store.graphProjection.cells.get(next.id);
       const diaCell = graph.getCell(next.id);
-      if (!previous || !diaCell) {
+      if (!diaCell) {
         graph.addCell(mapCellToAttributes(next, graph), metadata);
         return;
       }
-      writeMergedCell(diaCell, previous, next, graph, metadata);
+      writeMergedCell(diaCell, toCellRecord<Element, Link>(diaCell), next, graph, metadata);
     },
-    [graph, store]
+    [graph]
   );
   return setCell as SetCell<Element, Link>;
 }
@@ -190,17 +190,16 @@ export function useSetCellData<Data = Record<string, unknown>>(): SetCellData<Da
         warnMissingSetterCell('setCellData', id);
         return;
       }
-      const previous = store.graphProjection.cells.get(id);
       const diaCell = graph.getCell(id);
-      if (!previous || !diaCell) {
+      if (!diaCell) {
         warnMissingSetterCell('setCellData', id);
         return;
       }
       const nextData =
-        typeof dataOrUpdater === 'function' ? dataOrUpdater(previous.data) : dataOrUpdater;
+        typeof dataOrUpdater === 'function' ? dataOrUpdater(diaCell.get('data')) : dataOrUpdater;
       diaCell.set('data', nextData, metadata);
     },
-    [graph, store]
+    [graph]
   );
 }
 
@@ -278,8 +277,8 @@ export function useResetCells<
       input: ArrayUpdate<Element | Link, CellInput<Element, Link>> | CellCollection,
       metadata?: Record<string, unknown>
     ) => {
-      const current = store.graphProjection.cells.getSnapshot();
-      const next = typeof input === 'function' ? input(current) : input;
+      const next =
+        typeof input === 'function' ? input(store.graphProjection.cells.getSnapshot()) : input;
       // `next` may be a readonly array or a JointJS collection (both iterable);
       // Array.from normalizes either into the mapped model array in one pass.
       const models = Array.from(next, (cell) => cellInputToModel<Element, Link>(cell, graph));

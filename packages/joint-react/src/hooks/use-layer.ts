@@ -1,8 +1,7 @@
 import { useCallback } from 'react';
-import { useSyncExternalStoreWithSelector } from 'use-sync-external-store/with-selector';
-import { useGraphStore } from './use-graph-store';
-import { arrayAwareEqual } from '../selectors/selector-utils';
 import type { LayerRecord } from '../types/layer.types';
+import type { GraphState } from '../store/graph-state';
+import { useSelectGraphState } from './use-graph-state';
 
 /** What the implementation resolves to: the record, a selection from it, or nothing. */
 type LayerSelection<Selected> = LayerRecord | Selected | undefined;
@@ -68,22 +67,13 @@ export function useLayer<Selected = LayerRecord>(
   selector?: (layer: LayerRecord) => Selected,
   isEqual?: (a: LayerSelection<Selected>, b: LayerSelection<Selected>) => boolean
 ): LayerSelection<Selected> {
-  const { layers } = useGraphStore().graphProjection;
-  // The list is the subscription unit, but the read is by id against a
-  // per-snapshot index, so this stays O(1) however many layers exist.
-  const select = useCallback(
-    (): LayerSelection<Selected> => {
-      const layer = layers.getLayer(id);
+  const selectLayer = useCallback(
+    (state: GraphState): LayerSelection<Selected> => {
+      const layer = state.getLayer(id);
       if (layer === undefined) return undefined;
       return selector ? selector(layer) : layer;
     },
-    [layers, id, selector]
+    [id, selector]
   );
-  return useSyncExternalStoreWithSelector<readonly LayerRecord[], LayerSelection<Selected>>(
-    layers.subscribe,
-    layers.getSnapshot,
-    layers.getSnapshot,
-    select,
-    isEqual ?? arrayAwareEqual
-  );
+  return useSelectGraphState('useLayer', selectLayer, isEqual);
 }

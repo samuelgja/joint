@@ -1,7 +1,7 @@
 import { mvc, type dia } from '@joint/core';
 import type { CellId, ElementLayout } from '../types/cell.types';
 import type { PaperStore } from './paper-store';
-import { DEFER_COMMIT_BATCH_OPTION } from './graph-changes';
+import { DEFER_COMMIT_BATCH_OPTION } from './graph-projection';
 import { simpleScheduler } from '../utils/scheduler';
 import { warnResizeOnAutoSizedElement } from '../utils/dev-warnings';
 

@@ -6,6 +6,7 @@ import { GraphProvider } from '../../components/graph/graph-provider';
 import { Paper } from '../../components';
 import { useGraph } from '../use-graph';
 import { useGraphStore } from '../use-graph-store';
+import { useSetCell, useSetCellData } from '../use-cell-setters';
 import { ELEMENT_MODEL_TYPE } from '../../mvc/element-model';
 import type { CellRecord } from '../../types/cell.types';
 import type { GraphStore } from '../../store';
@@ -427,5 +428,62 @@ describe('commit deferral scope', () => {
       storeRef!.graph.stopBatch('drag');
     });
     commits.unsubscribe();
+  });
+});
+
+describe('useSetCell / useSetCellData inside transaction (#3639)', () => {
+  it('sequential updater calls inside a transaction see the previous live graph mutation', async () => {
+    let setCellRef: ReturnType<typeof useSetCell> | undefined;
+    let setCellDataRef: ReturnType<typeof useSetCellData<Record<string, unknown>>> | undefined;
+
+    function SettersApi() {
+      const { transaction } = useGraph();
+      const store = useGraphStore();
+      const setCell = useSetCell();
+      const setCellData = useSetCellData<Record<string, unknown>>();
+      transactionRef = transaction;
+      storeRef = store;
+      setCellRef = setCell;
+      setCellDataRef = setCellData;
+      return null;
+    }
+
+    render(
+      <GraphProvider initialCells={initialCells}>
+        <SettersApi />
+      </GraphProvider>
+    );
+    await waitFor(() => expect(setCellRef).toBeDefined());
+    await act(async () => flush());
+
+    await act(async () => {
+      transactionRef!(() => {
+        setCellRef!('a', (previous) => ({
+          ...previous,
+          position: { x: (previous.position?.x ?? 0) + 10, y: (previous.position?.y ?? 0) + 20 },
+        }));
+        setCellRef!('a', (previous) => ({
+          ...previous,
+          position: { x: (previous.position?.x ?? 0) + 5, y: (previous.position?.y ?? 0) + 5 },
+        }));
+        setCellDataRef!('a', (previous) => ({
+          ...(previous as Record<string, unknown>),
+          step1: true,
+        }));
+        setCellDataRef!('a', (previous) => ({
+          ...(previous as Record<string, unknown>),
+          step2: true,
+        }));
+      });
+      await flush();
+    });
+
+    expect(positionOf('a')).toEqual({ x: 15, y: 25 });
+    expect(dataOf('a')).toEqual({
+      label: 'a',
+      nested: { count: 0 },
+      step1: true,
+      step2: true,
+    });
   });
 });

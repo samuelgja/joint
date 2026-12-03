@@ -12,7 +12,7 @@ import {
   type SetCell,
   type SetCellData,
 } from './use-cell-setters';
-import type { ArrayUpdate } from '../store/state-container';
+import type { ArrayUpdate } from '../store/atom';
 import type { LayerPatch, LayerRecord } from '../types/layer.types';
 import type {
   ElementJSONInit,

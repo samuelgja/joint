@@ -21,7 +21,7 @@
  */
 import { mvc } from '@joint/core';
 import type { dia } from '@joint/core';
-import { createAtom, type Atom } from '../store/state-container';
+import { createAtom, type Atom } from '../store/atom';
 import type { CellDragState } from './use-cell-drag';
 import { CLEANUP_EVENT_NAME, type PaperView } from '../mvc/paper';
 

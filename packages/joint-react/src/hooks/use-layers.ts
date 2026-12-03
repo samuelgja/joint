@@ -1,6 +1,8 @@
-import { useSyncExternalStore } from 'react';
-import { useGraphStore } from './use-graph-store';
 import type { LayerRecord } from '../types/layer.types';
+import type { GraphState } from '../store/graph-state';
+import { useSelectGraphState } from './use-graph-state';
+
+const selectLayers = (state: GraphState): readonly LayerRecord[] => state.layers;
 
 /**
  * Subscribe to the graph's layers, bottom to top. Re-renders when a layer is
@@ -35,6 +37,5 @@ export function useLayers<LayerId extends string = string>(): ReadonlyArray<Laye
 // The store holds `string` ids; the overload above narrows them to the union
 // the caller declares, the same unchecked narrowing `useCells<Cell>` performs.
 export function useLayers(): readonly LayerRecord[] {
-  const { layers } = useGraphStore().graphProjection;
-  return useSyncExternalStore(layers.subscribe, layers.getSnapshot);
+  return useSelectGraphState('useLayers', selectLayers, Object.is);
 }

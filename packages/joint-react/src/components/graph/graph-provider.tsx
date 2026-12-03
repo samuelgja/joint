@@ -214,8 +214,11 @@ function GraphBase(props: Readonly<GraphProviderBaseInternalProps>): React.React
             autoSizeOrigin,
           });
         // Subscribe before the ready render exposes children: their layout effects
-        // run before this provider's effects and may already change the layers.
+        // run before this provider's effects and may already change cells or layers.
         const { syncControlled, graphProjection } = graphStore;
+        if (onIncrementalCellsChange || onCellsChange || isControlled) {
+          graphProjection.setIncrementalTracking(true);
+        }
         let isActive = true;
         // One closure per ownership lifetime lets the scheduler dedupe a burst.
         const revert = () => {
@@ -274,25 +277,29 @@ function GraphBase(props: Readonly<GraphProviderBaseInternalProps>): React.React
     /** The controlled layers, or `undefined` when the same reference was already applied. */
     const layersToApply = () =>
       hasControlledLayers && layers !== lastAppliedLayersRef.current ? layers : undefined;
-    setOnIncrementalCellsChange((changeSet) => {
-      onIncrementalCellsChange?.(changeSet);
-      if (onCellsChange) {
-        onCellsChange(graphProjection.cells.getSnapshot());
-        return;
-      }
-      if (isControlled) {
-        // Same React-origin apply as the effect below, recorded so the next
-        // commit skips what landed.
-        const nextLayers = layersToApply();
-        const result = syncControlled(cells, nextLayers);
-        if (!result.areCellsApplied) {
-          lastAppliedCellsRef.current = undefined;
-          lastAppliedLayersRef.current = undefined;
-        } else if (nextLayers && !result.hasOutsideLayerChange) {
-          lastAppliedLayersRef.current = nextLayers;
+    if (onIncrementalCellsChange || onCellsChange || isControlled) {
+      setOnIncrementalCellsChange((changeSet) => {
+        onIncrementalCellsChange?.(changeSet);
+        if (onCellsChange) {
+          onCellsChange(graphProjection.cells.getSnapshot());
+          return;
         }
-      }
-    });
+        if (isControlled) {
+          // Same React-origin apply as the effect below, recorded so the next
+          // commit skips what landed.
+          const nextLayers = layersToApply();
+          const result = syncControlled(cells, nextLayers);
+          if (!result.areCellsApplied) {
+            lastAppliedCellsRef.current = undefined;
+            lastAppliedLayersRef.current = undefined;
+          } else if (nextLayers && !result.hasOutsideLayerChange) {
+            lastAppliedLayersRef.current = nextLayers;
+          }
+        }
+      });
+    } else {
+      setOnIncrementalCellsChange(undefined);
+    }
     // Controlled layers ride along with controlled cells in ONE commit: joint-core
     // throws on a cell naming a layer that does not exist yet, and refuses to
     // remove a layer until its cells are gone — so the two cannot be applied by
@@ -319,6 +326,15 @@ function GraphBase(props: Readonly<GraphProviderBaseInternalProps>): React.React
     cells,
     layers,
   ]);
+
+  // Detach incremental callback on store unmount/replacement without toggling
+  // tracking on every controlled `[cells, layers]` commit.
+  useLayoutEffect(() => {
+    if (!instance || instance !== ref.current) return;
+    return () => {
+      instance.setOnIncrementalCellsChange(undefined);
+    };
+  }, [instance, ref]);
 
   // With uncontrolled cells nothing else applies controlled layers, so do it here.
   useLayoutEffect(() => {

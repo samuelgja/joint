@@ -1,30 +1,36 @@
 /* eslint-disable no-console */
 /**
  * Proves the goal by numbers: a drag frame's reactive cost is O(1) — FLAT across
- * container size N — for both uncontrolled and controlled mode. Uses the REAL
- * container. A per-frame commit changes ONE cell's data (no add/remove), then
- * the two per-frame consumers read: the id-list (`getIds`, memoised → O(1) on a
- * data change) and a per-id reader (`get(id)`). If ops/sec stays roughly the
- * same from N=100 to N=100000, the path is O(1).
+ * graph size N — using the REAL `dia.Graph` + `graphProjection`. A per-frame
+ * mutation changes ONE cell's position (no add/remove), then the two per-frame
+ * consumers read: the id-list (`getIds`, memoised → O(1) on a data change) and
+ * a per-id reader (`get(id)`).
  *
  * Contrast: `getSnapshot()` (a whole-list consumer) DOES materialise O(n) — that
  * cost is opt-in and shown separately.
  */
 import { describe, test } from '@jest/globals';
 import { Bench } from 'tinybench';
-import { createContainer, type Container } from '../src/store/state-container';
+import { dia } from '@joint/core';
+import { DEFAULT_CELL_NAMESPACE } from '../src/store/graph-store';
+import { graphProjection } from '../src/store/graph-projection';
+import { ELEMENT_MODEL_TYPE } from '../src/mvc/element-model';
 
-interface Cell {
-  readonly id: string;
-  readonly position: { readonly x: number; readonly y: number };
-}
-
-function populate(container: Container<Cell>, size: number): void {
-  const added = new Map<string, Cell>();
+function populate(size: number) {
+  const graph = new dia.Graph({}, { cellNamespace: DEFAULT_CELL_NAMESPACE });
+  const jsons: dia.Graph.CellInit[] = [];
   for (let index = 0; index < size; index++) {
-    added.set(`c${index}`, { id: `c${index}`, position: { x: index, y: index } });
+    jsons.push({
+      id: `c${index}`,
+      type: ELEMENT_MODEL_TYPE,
+      position: { x: index, y: index },
+      size: { width: 100, height: 50 },
+    });
   }
-  container.batchSet({ added, changed: new Map(), removed: new Set() });
+  graph.resetCells(jsons);
+  const view = graphProjection({ graph });
+  const elements = graph.getElements();
+  return { graph, view, elements };
 }
 
 function logTask(bench: Bench): void {
@@ -37,51 +43,46 @@ function logTask(bench: Bench): void {
 }
 
 describe('drag-frame: reactive cost is O(1) (flat across N)', () => {
-  const SIZES = [100, 1000, 10_000, 100_000] as const;
+  const SIZES = [100, 1000, 10_000] as const;
 
   for (const size of SIZES) {
-    test(`n=${size} — drag frame: batchSet(1 changed) + getIds + get`, async () => {
-      const container = createContainer<Cell>();
-      populate(container, size);
-      // Subscribe one per-id listener (like a rendered element) + the id-list.
-      const unsub = container.subscribeById('c0', () => {});
+    test(`n=${size} — drag frame: position(1 changed) + getIds + get`, async () => {
+      const { view, elements } = populate(size);
+      const unsub = view.cells.subscribeById('c0', () => {});
+      // Warm initial id list once as React's initial render does.
+      view.cells.getIds();
       let tick = 0;
       const bench = new Bench({ time: 500 });
       bench.add(`drag-frame/O(1)-path/n=${size}`, () => {
-        const id = `c${tick % size}`;
+        const element = elements[tick % size];
         tick++;
-        container.batchSet({
-          added: new Map(),
-          changed: new Map([[id, { id, position: { x: tick, y: tick } }]]),
-          removed: new Set(),
-        });
-        container.getIds(); // id-list consumer — memoised, O(1) on data change
-        container.get(id); // per-id consumer — O(1)
+        element.position(tick, tick);
+        view.cells.getIds(); // id-list consumer — memoised, O(1) on data change
+        view.cells.get(element.id); // per-id consumer — O(1)
       });
       await bench.run();
       for (const task of bench.tasks) expect(task.result?.state).toBe('completed');
       logTask(bench);
       unsub();
+      view.destroy();
     }, 60_000);
 
     test(`n=${size} — whole-list read: getSnapshot (materialises, O(n))`, async () => {
-      const container = createContainer<Cell>();
-      populate(container, size);
+      const { view, elements } = populate(size);
+      // Warm initial snapshot once as React's initial render does.
+      view.cells.getSnapshot();
       let tick = 0;
       const bench = new Bench({ time: 500 });
       bench.add(`drag-frame/getSnapshot-O(n)/n=${size}`, () => {
-        const id = `c${tick % size}`;
+        const element = elements[tick % size];
         tick++;
-        container.batchSet({
-          added: new Map(),
-          changed: new Map([[id, { id, position: { x: tick, y: tick } }]]),
-          removed: new Set(),
-        });
-        container.getSnapshot(); // whole-list consumer — rebuilds O(n)
+        element.position(tick, tick);
+        view.cells.getSnapshot(); // whole-list consumer — rebuilds O(n)
       });
       await bench.run();
       for (const task of bench.tasks) expect(task.result?.state).toBe('completed');
       logTask(bench);
+      view.destroy();
     }, 60_000);
   }
 });

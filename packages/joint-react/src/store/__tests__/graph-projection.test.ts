@@ -760,15 +760,15 @@ describe('graphProjection — isUpdateFromReact filtering', () => {
   });
 });
 
-describe('graphProjection — syncFromGraph and partial updateGraph', () => {
-  it('syncFromGraph seeds the cells container from current graph state', () => {
+describe('graphProjection — pre-populated graph and partial updateGraph', () => {
+  it('reads pre-existing graph cells immediately without an explicit sync', () => {
     const graph = createGraph();
     addElement(graph, 'a');
     addElement(graph, 'b', 50, 0);
     const view = graphProjection({ graph });
-    view.syncFromGraph();
     expect(view.cells.has('a')).toBe(true);
     expect(view.cells.has('b')).toBe(true);
+    expect(view.cells.getSize()).toBe(2);
     expect(view.cells.getSnapshot()).toHaveLength(2);
     view.destroy();
   });
@@ -784,7 +784,6 @@ describe('graphProjection — syncFromGraph and partial updateGraph', () => {
       },
     ]);
     const view = graphProjection({ graph });
-    view.syncFromGraph();
     view.updateGraph({ flag: 'updateFromReact' });
 
     expect(view.cells.get('e1')).toBeDefined();

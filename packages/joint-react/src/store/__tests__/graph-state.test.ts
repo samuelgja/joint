@@ -45,6 +45,10 @@ const commit = async (run: () => void) => {
   await flush();
 };
 
+const selectLayerIds = (state: GraphState) => state.layers.map((layer) => layer.id);
+const selectLockedLayer = (state: GraphState) =>
+  state.getLayer('fg')?.locked as boolean | undefined;
+
 describe('createGraphStateReader', () => {
   let store: ReturnType<typeof createStore>;
   const getElement = (id: string) => store.graph.getCell(id) as dia.Element;
@@ -416,6 +420,54 @@ describe('createGraphStateReader', () => {
       await commit(() => getElement('a').position(123, 0));
 
       expect(listener).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('layers via GraphState', () => {
+    it('subscribes to state.layers without firing on cell drags', async () => {
+      const reader = createGraphStateReader<CellRecord, readonly string[]>(store);
+      const listener = jest.fn();
+
+      expect(reader.read(selectLayerIds)).toEqual(['cells']);
+      reader.subscribe(listener);
+
+      // Cell mutation must not wake a layers selector.
+      await commit(() => getElement('a').position(42, 42));
+      expect(listener).not.toHaveBeenCalled();
+
+      // Adding a layer wakes it and updates the selected ids.
+      store.graph.addLayer({ id: 'overlay' });
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(reader.read(selectLayerIds)).toEqual(['cells', 'overlay']);
+    });
+
+    it('reads a single layer by id via state.getLayer and ignores unrelated cell edits', async () => {
+      store.graph.addLayer({ id: 'fg', locked: false });
+      const reader = createGraphStateReader<CellRecord, boolean | undefined>(store);
+      const listener = jest.fn();
+
+      expect(reader.read(selectLockedLayer)).toBe(false);
+      reader.subscribe(listener);
+
+      await commit(() => getElement('a').position(10, 10));
+      expect(listener).not.toHaveBeenCalled();
+
+      store.graph.getLayer('fg').set('locked', true);
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(reader.read(selectLockedLayer)).toBe(true);
+    });
+  });
+
+  describe('synchronous read consistency before microtask flush', () => {
+    it('reflects a live graph removal immediately on read() before the microtask fires', () => {
+      const reader = createGraphStateReader<CellRecord, number>(store);
+      expect(reader.read(selectCount)).toBe(2);
+      const listener = jest.fn();
+      reader.subscribe(listener);
+
+      // Mutate without awaiting microtask flush (simulates synchronous React onClick setState).
+      store.graph.getCell('a')!.remove();
+      expect(reader.read(selectCount)).toBe(1);
     });
   });
 });

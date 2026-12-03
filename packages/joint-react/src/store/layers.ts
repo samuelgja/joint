@@ -1,4 +1,5 @@
 import { dia } from '@joint/core';
+import type { ElementJSONInit, LinkJSONInit } from '../types/cell.types';
 import type { LayerPatch, LayerRecord } from '../types/layer.types';
 import { forgetLayerNotEmptyWarning, warnLayerNotEmpty } from '../utils/dev-warnings';
 import { isShallowEqual } from '../selectors/selector-utils';
@@ -440,4 +441,47 @@ export function withLayerPatch(
   return hasLayer
     ? layers.map((layer) => (layer.id === id ? { ...layer, ...patch, id } : layer))
     : [...layers, { ...patch, id }];
+}
+
+/**
+ * The first cell naming a layer that neither the graph nor the declared
+ * `layers` provide, with that layer id.
+ * @param graph - The graph whose existing layers are checked.
+ * @param cells - Candidate cells to validate.
+ * @param layers - Layers declared in the same commit, if any.
+ * @returns The offending cell and layer id, or `undefined` when all exist.
+ * @internal
+ */
+export function findCellWithMissingLayer(
+  graph: dia.Graph,
+  cells: ReadonlyArray<ElementJSONInit | LinkJSONInit>,
+  layers?: readonly LayerRecord[]
+): { readonly cell: ElementJSONInit | LinkJSONInit; readonly layer: string } | undefined {
+  for (const cell of cells) {
+    const layer = graph.getCellLayerId(cell);
+    if (graph.hasLayer(layer)) continue;
+    if (layers?.some((record) => record.id === layer)) continue;
+    return { cell, layer };
+  }
+  return undefined;
+}
+
+/**
+ * Throws when a cell names a layer that neither the graph nor `layers` provide.
+ * @param graph - The graph whose existing layers are checked.
+ * @param cells - Candidate cells to validate.
+ * @param layers - Layers declared in the same commit, if any.
+ * @internal
+ */
+export function assertLayersExist(
+  graph: dia.Graph,
+  cells: ReadonlyArray<ElementJSONInit | LinkJSONInit>,
+  layers: readonly LayerRecord[] | undefined
+): void {
+  const missing = findCellWithMissingLayer(graph, cells, layers);
+  if (!missing) return;
+  throw new Error(
+    `GraphProvider: cell "${String(missing.cell.id)}" names layer "${missing.layer}", which does not exist. ` +
+      'Declare it in `layers` / `initialLayers`, or add it to the graph first.'
+  );
 }

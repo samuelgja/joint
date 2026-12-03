@@ -1,7 +1,8 @@
 import { mvc, type dia } from '@joint/core';
 import type { AnyCellRecord, CellId, CellRecord, Computed } from '../types/cell.types';
+import type { LayerRecord } from '../types/layer.types';
 import type { GraphStore } from './graph-store';
-import type { ReadonlyContainer } from './state-container';
+import type { ReadonlyContainer } from './graph-projection';
 import { toCellRecord } from '../state/data-mapping/cell-record-merge';
 import { isCollection } from '../utils/is';
 import { warnGraphStateReadOutsideSelector, warnUnstableSelector } from '../utils/dev-warnings';
@@ -48,6 +49,16 @@ export interface GraphState<Cell extends AnyCellRecord = CellRecord> {
    * each time they settle. See {@link selectGraphSizingVersion}.
    */
   readonly sizingVersion: number;
+  /**
+   * All layers in paint order (bottom to top). Re-runs only when a layer is
+   * added, removed, reordered, or has an attribute changed — never on a drag.
+   */
+  readonly layers: readonly LayerRecord[];
+  /**
+   * One layer by id, or `undefined` when no such layer exists.
+   * @param id - The id of the layer to read.
+   */
+  readonly getLayer: (id: string) => LayerRecord | undefined;
 }
 
 /**
@@ -72,16 +83,30 @@ export type GraphStateSelector<Cell extends AnyCellRecord, Selected> = (
 export type SelectedEqual<Selected> = (a: Selected, b: Selected) => boolean;
 
 const ALL_CELLS = Symbol('cells');
+const ALL_LAYERS = Symbol('layers');
 const SIZING_VERSION = Symbol('sizingVersion');
 /** Membership and order of a collection; `sort` reorders without adding or removing. */
 const COLLECTION_EVENTS = 'update reset sort';
 
-/** A part of the graph state a selector can read: all cells, the sizing version, a collection or one cell. */
-type Source = typeof ALL_CELLS | typeof SIZING_VERSION | mvc.Collection<dia.Cell> | CellId;
+/** A part of the graph state a selector can read: all cells, layers, the sizing version, a collection or one cell. */
+type Source =
+  | typeof ALL_CELLS
+  | typeof ALL_LAYERS
+  | typeof SIZING_VERSION
+  | mvc.Collection<dia.Cell>
+  | CellId;
 
 /** The parts of a {@link GraphStore} the reader reads, whatever its cell shapes are. */
 interface GraphStateStore {
-  readonly graphProjection: { readonly cells: ReadonlyContainer<AnyCellRecord> };
+  readonly graphProjection: {
+    readonly cells: ReadonlyContainer<AnyCellRecord>;
+    readonly getRevision: () => number;
+    readonly layers: {
+      readonly getSnapshot: () => readonly LayerRecord[];
+      readonly getLayer: (id: string) => LayerRecord | undefined;
+      readonly subscribe: (listener: () => void) => () => void;
+    };
+  };
   readonly measurement: Pick<GraphStore['measurement'], 'getSizingVersion' | 'subscribe'>;
 }
 
@@ -169,6 +194,7 @@ export function createGraphStateReader<Cell extends AnyCellRecord, Selected>(
   // The store holds resolved (Computed) records of the application's own cell
   // shape; the `Cell` generic is how the caller declares that shape.
   const cells = store.graphProjection.cells as ReadonlyContainer<Computed<Cell>>;
+  const { layers, getRevision } = store.graphProjection;
   const { measurement } = store;
   // Cache detached snapshots and collection ids for this hook's lifetime only.
   // A later hook must read current model attributes, and unmounting releases
@@ -195,9 +221,11 @@ export function createGraphStateReader<Cell extends AnyCellRecord, Selected>(
   //   0 = clean, 1 = maybe dirty (newly subscribed source), 2 = confirmed dirty.
   let isListeningToSeen = false;
   let dirtyState: 0 | 1 | 2 = 0;
+  let lastRevision = getRevision();
 
   const current = (source: Source): unknown => {
     if (source === ALL_CELLS) return cells.getSnapshot();
+    if (source === ALL_LAYERS) return layers.getSnapshot();
     if (source === SIZING_VERSION) return measurement.getSizingVersion();
     if (isCollection(source)) return getCollectionIds(source, collectionIds);
     return cells.get(source);
@@ -216,6 +244,7 @@ export function createGraphStateReader<Cell extends AnyCellRecord, Selected>(
       notify();
     };
     if (source === ALL_CELLS) return cells.subscribe(listener);
+    if (source === ALL_LAYERS) return layers.subscribe(listener);
     if (source === SIZING_VERSION) return measurement.subscribe(listener);
     if (isCollection(source)) {
       const controller = new mvc.Listener();
@@ -226,12 +255,14 @@ export function createGraphStateReader<Cell extends AnyCellRecord, Selected>(
   };
 
   const hasChanged = (): boolean => {
-    if (isListeningToSeen && dirtyState === 0) return false;
+    const currentRevision = getRevision();
+    if (isListeningToSeen && dirtyState === 0 && currentRevision === lastRevision) return false;
     if (dirtyState === 2) return true;
     for (const [source, value] of seen) {
       if (!Object.is(current(source), value)) return true;
     }
     dirtyState = 0;
+    lastRevision = currentRevision;
     return false;
   };
 
@@ -279,6 +310,15 @@ export function createGraphStateReader<Cell extends AnyCellRecord, Selected>(
       const sizingVersion = measurement.getSizingVersion();
       see(SIZING_VERSION, sizingVersion);
       return sizingVersion;
+    },
+    get layers() {
+      const snapshot = layers.getSnapshot();
+      see(ALL_LAYERS, snapshot);
+      return snapshot;
+    },
+    getLayer(id) {
+      see(ALL_LAYERS, layers.getSnapshot());
+      return layers.getLayer(id);
     },
     getCell,
     getCells(target) {
@@ -337,6 +377,7 @@ export function createGraphStateReader<Cell extends AnyCellRecord, Selected>(
         lastSelector = selector;
         lastEquality = isEqual;
         dirtyState = 0;
+        lastRevision = getRevision();
         isListeningToSeen = matchesExistingSubscription;
         return selectedValue;
       }
@@ -347,6 +388,7 @@ export function createGraphStateReader<Cell extends AnyCellRecord, Selected>(
     lastSelector = selector;
     lastEquality = isEqual;
     dirtyState = 0;
+    lastRevision = getRevision();
     isListeningToSeen = matchesExistingSubscription;
     return next;
   };

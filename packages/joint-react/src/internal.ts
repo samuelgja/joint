@@ -44,7 +44,7 @@ export {
 } from './context';
 
 // State Primitives
-export { createAtom, type Atom } from './store/state-container';
+export { createAtom, type Atom } from './store/atom';
 
 // Dragging Internals
 export { getCellDragState } from './hooks/use-cell-drag.utils';

@@ -30,6 +30,19 @@ const INITIAL_CELLS: Cells = [
   } as CellRecord<Record<string, unknown>, Record<string, unknown>>,
 ];
 
+function MountMutator() {
+  const store = useContext(GraphStoreContext) as GraphStore | null;
+  React.useLayoutEffect(() => {
+    store?.graph.addCell({
+      id: 'child-added',
+      type: ELEMENT_MODEL_TYPE,
+      position: { x: 10, y: 20 },
+      size: { width: 50, height: 30 },
+    });
+  }, [store]);
+  return null;
+}
+
 describe('controlled GraphProvider: reset preserves measured size', () => {
   let storeRef!: GraphStore;
   function Probe() {
@@ -139,5 +152,19 @@ describe('controlled GraphProvider: reset preserves measured size', () => {
     expect(storeRef.graphProjection.cells.getSnapshot()).toHaveLength(3);
     expect(storeRef.graphProjection.cells.has('task-1')).toBe(false);
     expect(storeRef.graphProjection.cells.has('task-2')).toBe(false);
+  });
+
+  it('captures child mount useLayoutEffect graph mutations in onIncrementalCellsChange', async () => {
+    const onIncremental = jest.fn();
+
+    render(
+      <GraphProvider initialCells={INITIAL_CELLS} onIncrementalCellsChange={onIncremental}>
+        <MountMutator />
+      </GraphProvider>
+    );
+
+    await waitFor(() => expect(onIncremental).toHaveBeenCalled());
+    const [[{ added }]] = onIncremental.mock.calls;
+    expect(added.has('child-added')).toBe(true);
   });
 });

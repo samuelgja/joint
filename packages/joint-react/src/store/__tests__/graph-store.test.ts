@@ -51,7 +51,7 @@ describe('GraphStore', () => {
       store.destroy(false);
     });
 
-    it('seeds from an externally-populated graph via syncFromGraph', () => {
+    it('reads from an externally-populated graph without an explicit sync', () => {
       const graph = createGraph();
       graph.addCell({
         id: 'a',

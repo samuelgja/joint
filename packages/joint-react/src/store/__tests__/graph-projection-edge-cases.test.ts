@@ -52,64 +52,29 @@ describe('graphProjection — incremental remove of element with connected links
     view.destroy();
   });
 
-  it('mirrors connected-link removal via the cells-delete sweep on element remove', async () => {
-    // Drive the reset path so the remove arrives via `change-set` with the
-    // element + its connected link both present in the same batch. The
-    // graph-projection's remove branch then walks `getConnectedLinks` to mirror
-    // JointJS's connected-link removal explicitly.
+  it('ignores graph-model attribute changes (graph.set) without throwing or polluting cache', async () => {
     const graph = createGraph();
+    const incrementalCallback = jest.fn();
     const view = graphProjection<ElementRecord, LinkRecord>({
       graph,
-      onIncrementalCellsChange: () => {
-        // tracking enabled to exercise the trackChanges branch
-      },
+      onIncrementalCellsChange: incrementalCallback,
     });
 
-    graph.addCells([
-      {
-        id: 'a',
-        type: ELEMENT_MODEL_TYPE,
-        position: { x: 0, y: 0 },
-        size: { width: 10, height: 10 },
-      },
-      {
-        id: 'b',
-        type: ELEMENT_MODEL_TYPE,
-        position: { x: 50, y: 0 },
-        size: { width: 10, height: 10 },
-      },
-      {
-        id: 'l1',
-        type: LINK_MODEL_TYPE,
-        source: { id: 'a' },
-        target: { id: 'b' },
-      },
-    ]);
+    expect(() => graph.set('customMeta', 'value')).not.toThrow();
     await flush();
-
-    // Lose the link's own remove event (flagged `isUpdateFromReact`, which
-    // graph-changes skips) so its record lingers in the container — the
-    // "missed link removal" the element-remove sweep exists for. Removing
-    // the element afterwards must prune the stranded link record even
-    // though `getConnectedLinks` can no longer name it (both cells are out
-    // of the graph by then).
-    graph.getCell('l1').remove({ isUpdateFromReact: true } as dia.Cell.DisconnectableOptions);
-    await flush();
-    expect(view.cells.has('l1')).toBe(true);
-
-    (graph.getCell('a') as dia.Element).remove();
-    await flush();
-
-    expect(view.cells.has('a')).toBe(false);
-    expect(view.cells.has('l1')).toBe(false);
+    expect(view.cells.getSize()).toBe(0);
+    expect(incrementalCallback).not.toHaveBeenCalled();
     view.destroy();
   });
 });
 
 describe('graphProjection — updateGraph branch coverage', () => {
-  it('returns early when flag is not "updateFromReact"', () => {
+  it('syncs the graph and notifies via normal graph events when flag is not "updateFromReact"', async () => {
     const graph = createGraph();
-    const view = graphProjection({ graph });
+    const incrementalCallback = jest.fn();
+    const view = graphProjection({ graph, onIncrementalCellsChange: incrementalCallback });
+    const listener = jest.fn();
+    view.cells.subscribe(listener);
     const cells: readonly CellRecord[] = [
       {
         id: 'a',
@@ -119,11 +84,16 @@ describe('graphProjection — updateGraph branch coverage', () => {
       } as CellRecord,
     ];
 
-    // No flag → updateGraph should call into graphChanges (which still
-    // syncs the graph) but skip the local `writeCell` loop. The container
-    // therefore stays empty until an event fires.
+    // No flag → updateGraph syncs the graph without React-origin tagging:
+    // live reads see `'a'` immediately, and notifications defer to the normal microtask flush.
     view.updateGraph({ cells });
-    expect(view.cells.has('a')).toBe(false);
+    expect(view.cells.has('a')).toBe(true);
+    expect(listener).not.toHaveBeenCalled();
+    expect(incrementalCallback).not.toHaveBeenCalled();
+
+    await flush();
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(incrementalCallback).toHaveBeenCalledTimes(1);
     view.destroy();
   });
 

@@ -6,18 +6,18 @@ import { PaperStore, getDefaultPaperState } from './paper-store';
 import type { LayerPatch, LayerRecord } from '../types/layer.types';
 import { assertLayerRecords, reconcileLayers, withLayerPatch } from './layers';
 import { isUpdater } from '../utils/is';
-import type { ArrayUpdate } from './state-container';
+import type { ArrayUpdate } from './atom';
 import { createMeasurement, type AutoSizeOrigin, type Measurement } from './measurement';
 import { ELEMENT_MODEL_TYPE, ElementModel } from '../mvc/element-model';
 import { LINK_MODEL_TYPE, LinkModel } from '../mvc/link-model';
 import { isElementType, isLinkType } from '../utils/cell-type';
 import { clearConnectedLinkViews } from './clear-view';
-import { LAYOUT_UPDATE_EVENT } from './graph-changes';
-import { createAtom, type Atom } from './state-container';
+import { createAtom, type Atom } from './atom';
 import type { IncrementalChange } from '../state/incremental.types';
 import type { Feature } from '../types/feature.types';
 import {
   graphProjection,
+  LAYOUT_UPDATE_EVENT,
   type GraphProjection,
   type OnIncrementalCellsChange,
 } from './graph-projection';
@@ -136,8 +136,18 @@ export class GraphStore<
       graphFeaturesVersion: 1,
     });
 
+    // Layers before projection & cells: a seed cell may name a layer declared
+    // here, and joint-core throws on a cell whose layer does not exist yet.
+    // Reconciling before `graphProjection(...)` also lets the projection read
+    // the exact initial layers once at construction with no post-init resync.
+    if (initialLayers && initialLayers.length > 0) {
+      assertLayerRecords(this.graph, initialLayers);
+      reconcileLayers(this.graph, initialLayers, { isUpdateFromReact: true });
+    }
+
     this.graphProjection = graphProjection<Element, Link>({
       graph: this.graph,
+      initialTrackChanges: false,
       onIncrementalCellsChange: (changes) => {
         this.onIncrementalCellsChange?.(changes);
       },
@@ -149,32 +159,19 @@ export class GraphStore<
       paperStores: this.paperStores,
     });
 
-    // Layers before cells: a seed cell may name a layer declared here, and
-    // joint-core throws on a cell whose layer does not exist yet.
-    if (initialLayers && initialLayers.length > 0) {
-      // Tagged so the layer listeners skip it; the projection is read once, here.
-      assertLayerRecords(this.graph, initialLayers);
-      reconcileLayers(this.graph, initialLayers, { isUpdateFromReact: true });
-      this.graphProjection.syncLayersFromGraph();
-    }
-
     if (initialCells && initialCells.length > 0) {
-      // Replace existing graph state with the seed cells. The graph-changes
-      // listener handles `reset` synchronously and populates the cells
-      // container — no manual `syncFromGraph` needed.
+      // Replace existing graph state with the seed cells. The projection
+      // listener handles `reset` synchronously.
       const models = initialCells.map((cell) => cellInputToModel(cell, this.graph));
       this.graph.resetCells(models);
-    } else if (this.graph.getCells().length > 0) {
-      // External graph already has cells — populate the cells container
-      // directly without calling resetCells(). resetCells() would destroy
-      // and recreate all paper element views, breaking external references
-      // (e.g. stencil drag's cloneView).
-      this.graphProjection.syncFromGraph();
     }
   }
 
-  public setOnIncrementalCellsChange = (callback: OnIncrementalCellsChange<Element, Link>) => {
+  public setOnIncrementalCellsChange = (
+    callback: OnIncrementalCellsChange<Element, Link> | undefined
+  ) => {
     this.onIncrementalCellsChange = callback;
+    this.graphProjection.setIncrementalTracking(callback !== undefined);
   };
 
   /**
