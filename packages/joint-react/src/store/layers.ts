@@ -1,4 +1,5 @@
 import { dia } from '@joint/core';
+import type { ElementJSONInit, LinkJSONInit } from '../types/cell.types';
 import type { LayerPatch, LayerRecord } from '../types/layer.types';
 import { forgetLayerNotEmptyWarning, warnLayerNotEmpty } from '../utils/dev-warnings';
 import { isShallowEqual } from '../utils/selector-utils';
@@ -229,23 +230,19 @@ export function createMissingLayers(
  * @param options - Forwarded into every graph event this raises (tag React writes here).
  * @param createdLayers - Layers built ahead by {@link createMissingLayers};
  *   missing layers are constructed here otherwise.
- * @param isCurrent - Whether this declaration is still the latest. A graph
- *   listener may apply another one synchronously; this one then stops writing.
  * @internal
  */
 export function reconcileLayers(
   graph: dia.Graph,
   next: readonly LayerRecord[],
   options: Record<string, unknown> = {},
-  createdLayers: ReadonlyMap<string, dia.GraphLayer> = createMissingLayers(graph, next, options),
-  isCurrent: () => boolean = () => true
+  createdLayers: ReadonlyMap<string, dia.GraphLayer> = createMissingLayers(graph, next, options)
 ): void {
   const defaultId = graph.getDefaultLayer().id;
   const declaredDefault = next.find((record) => record.id === defaultId);
   const target = declaredDefault ? next : [{ id: defaultId }, ...next];
 
   for (const record of target) {
-    if (!isCurrent()) return;
     if (graph.hasLayer(record.id)) {
       updateLayerAttributes(graph.getLayer(record.id), record, options);
     } else {
@@ -262,7 +259,6 @@ export function reconcileLayers(
   // LCS-minimal moves if diagrams grow past a handful of layers.
   const order = graph.getLayers().map((layer) => layer.id);
   for (const [index, record] of target.entries()) {
-    if (!isCurrent()) return;
     if (order[index] === record.id) continue;
     graph.moveLayer(record.id, { ...options, index });
     graphsWithDeclaredLayers.add(graph);
@@ -275,7 +271,6 @@ export function reconcileLayers(
   // public move opts into layer serialization without resetting cells/views.
   if (
     declaredDefault &&
-    isCurrent() &&
     !graphsWithDeclaredLayers.has(graph) &&
     Object.keys(declaredDefault).some((key) => !RESERVED_KEYS.has(key))
   ) {
@@ -327,36 +322,37 @@ function updateLayerAttributes(
  * @param graph - The graph to prune.
  * @param next - Declared layers; anything else is a removal candidate.
  * @param options - Forwarded into the `layer:remove` event.
- * @param isCurrent - Whether this declaration still owns layer removals.
- * @returns Ids retained only because they still hold cells.
+ * @returns Ids kept only because they still hold cells, for {@link removeEmptiedLayers}.
  * @internal
  */
 export function removeEmptyLayers(
   graph: dia.Graph,
   next: readonly LayerRecord[],
-  options: Record<string, unknown> = {},
-  isCurrent: () => boolean = () => true
+  options: Record<string, unknown> = {}
 ): Set<string> {
-  const keep = new Set<string>();
-  for (const record of next) keep.add(record.id);
-  const pending = new Set<string>();
-  for (const candidate of graph.getLayers()) {
-    if (!isCurrent()) break;
-    const { id } = candidate;
-    // Removing the previous layer fires public listeners synchronously. They
-    // may replace this declaration, the default, or the next layer instance.
-    if (id === graph.getDefaultLayer().id || keep.has(id) || !graph.hasLayer(id)) continue;
-    const layer = graph.getLayer(id);
-    if (!removeEmptyLayer(graph, layer, options)) {
-      warnLayerNotEmpty(id, () => layer.getCells().map((cell) => cell.id));
-      pending.add(id);
-    }
+  const declaredIds = new Set<string>();
+  for (const record of next) declaredIds.add(record.id);
+  const keptIds = new Set<string>();
+  for (const layer of graph.getLayers()) {
+    const { id } = layer;
+    // Read per layer: a `layer:remove` listener may change the default layer
+    // or remove another layer before this loop reaches it.
+    if (id === graph.getDefaultLayer().id || declaredIds.has(id) || !graph.hasLayer(id)) continue;
+    if (removeLayerIfEmpty(graph, layer, options)) continue;
+    warnLayerNotEmpty(id, () => layer.getCells().map((cell) => cell.id));
+    keptIds.add(id);
   }
-  return pending;
+  return keptIds;
 }
 
-/** Removes an empty layer, keeping nonempty ones for a later cells commit. */
-function removeEmptyLayer(
+/**
+ * Removes a layer that holds no cells.
+ * @param graph - The graph holding the layer.
+ * @param layer - The layer to remove.
+ * @param options - Forwarded into the `layer:remove` event.
+ * @returns Whether the layer was removed.
+ */
+function removeLayerIfEmpty(
   graph: dia.Graph,
   layer: dia.GraphLayer,
   options: Record<string, unknown>
@@ -367,58 +363,60 @@ function removeEmptyLayer(
   return true;
 }
 
-/** Resolves a pending id against the current default and current layer model. */
-function getEmptyPendingLayer(
+/**
+ * Removes the layers {@link removeEmptyLayers} kept, now that their cells may
+ * have left. O(kept layers): no layer list is read or reconciled.
+ * @param graph - The graph holding the kept layers.
+ * @param keptIds - Ids kept by an earlier declaration; resolved ids are deleted from it.
+ * @param options - Forwarded into the `layer:remove` event.
+ * @returns Whether a layer was removed.
+ * @internal
+ */
+export function removeEmptiedLayers(
   graph: dia.Graph,
-  pending: Set<string>,
-  id: string
-): dia.GraphLayer | undefined {
-  if (id === graph.getDefaultLayer().id || !graph.hasLayer(id)) {
-    pending.delete(id);
-    forgetLayerNotEmptyWarning(id);
-    return undefined;
+  keptIds: Set<string>,
+  options: Record<string, unknown>
+): boolean {
+  let hasRemovedLayer = false;
+  for (const id of keptIds) {
+    // No longer a candidate: removed by someone else, or the default layer now.
+    if (!graph.hasLayer(id) || id === graph.getDefaultLayer().id) {
+      keptIds.delete(id);
+      forgetLayerNotEmptyWarning(id);
+      continue;
+    }
+    if (!removeLayerIfEmpty(graph, graph.getLayer(id), options)) continue;
+    keptIds.delete(id);
+    hasRemovedLayer = true;
   }
-  const layer = graph.getLayer(id);
-  return layer.cellCollection.length === 0 ? layer : undefined;
+  return hasRemovedLayer;
 }
 
 /**
- * Retries only layers a declaration already tried to remove, after cells move.
- * No layer list is read or reconciled on this cells-only path.
- * @param graph - The graph holding the retained layers.
- * @param pending - Pending ids, removed from this set as they are resolved.
- * @param options - Forwarded to removals.
- * @param beforeRemove - Called once, before preparing the first removal.
- * @param isCurrent - Whether the owner and this pending declaration are still current.
- * @returns Whether a layer was removed and the snapshot must be refreshed.
+ * Throws when a cell names a layer that neither the graph nor the declared
+ * `layers` provide: joint-core would throw on it in the middle of the sync.
+ * O(n) property reads; the layer lookup is a Map hit.
+ * @param graph - The target graph.
+ * @param cells - The records about to be synced.
+ * @param layers - Layers declared in the same commit, if any.
  * @internal
  */
-export function retryEmptyLayerRemovals(
+export function assertLayersExist(
   graph: dia.Graph,
-  pending: Set<string>,
-  options: Record<string, unknown>,
-  beforeRemove?: () => void,
-  isCurrent: () => boolean = () => true
-): boolean {
-  let removed = false;
-  let prepared = false;
-  for (const id of pending) {
-    if (!isCurrent()) break;
-    if (!getEmptyPendingLayer(graph, pending, id)) continue;
-    if (!prepared) {
-      prepared = true;
-      beforeRemove?.();
-    }
-    // Batch-start and prior removal listeners may replace the declaration,
-    // destroy its owner, change the default, or replace this layer model.
-    if (!isCurrent()) break;
-    const layer = getEmptyPendingLayer(graph, pending, id);
-    if (layer && removeEmptyLayer(graph, layer, options)) {
-      pending.delete(id);
-      removed = true;
-    }
+  cells: ReadonlyArray<ElementJSONInit | LinkJSONInit>,
+  layers: readonly LayerRecord[] | undefined
+): void {
+  for (const cell of cells) {
+    // Resolved as joint-core does: an empty `layer`, or any layer on a graph
+    // that ignores layers, means the default layer.
+    const layer = graph.getCellLayerId(cell);
+    if (graph.hasLayer(layer)) continue;
+    if (layers?.some((record) => record.id === layer)) continue;
+    throw new Error(
+      `GraphProvider: cell "${String(cell.id)}" names layer "${layer}", which does not exist. ` +
+        'Declare it in `layers` / `initialLayers`, or add it to the graph first.'
+    );
   }
-  return removed;
 }
 
 /**
@@ -437,7 +435,9 @@ export function withLayerPatch(
 ): readonly LayerRecord[] {
   // Deliberate: O(L) rebuild on the write path — L is a handful of layers.
   const hasLayer = layers.some((layer) => layer.id === id);
-  return hasLayer
-    ? layers.map((layer) => (layer.id === id ? { ...layer, ...patch, id } : layer))
-    : [...layers, { ...patch, id }];
+  if (!hasLayer) return [...layers, { ...patch, id }];
+  return layers.map((layer) => {
+    if (layer.id !== id) return layer;
+    return { ...layer, ...patch, id };
+  });
 }

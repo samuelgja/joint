@@ -68,9 +68,9 @@ describe('external graph — undo of a delete (element with a link)', () => {
   it('projection prunes the removed element AND its link from the container', async () => {
     const graph = createExternalGraph();
     const projection = graphProjection({ graph });
+    projection.connect();
     graph.addCells([elementJSON('e1'), elementJSON('e2', 100, 0), linkJSON('l1', 'e1', 'e2')]);
     await act(async () => {}); // flush the scheduler microtask
-    projection.syncFromGraph();
     expect(projection.cells.getSize()).toBe(3);
 
     graph.getCell('e1').remove();
@@ -95,9 +95,9 @@ describe('external graph — undo of a delete (element with a link)', () => {
     // notifies membership, so the cell never renders again.
     const graph = createExternalGraph();
     const projection = graphProjection({ graph });
+    projection.connect();
     graph.addCells([elementJSON('e1'), elementJSON('e2', 100, 0), linkJSON('l1', 'e1', 'e2')]);
     await act(async () => {});
-    projection.syncFromGraph();
 
     const elementCell = graph.getCell('e1');
     const linkCell = graph.getCell('l1');
@@ -130,9 +130,9 @@ describe('external graph — undo of a delete (element with a link)', () => {
     // model, never the entry's reference.
     const graph = createExternalGraph();
     const projection = graphProjection({ graph });
+    projection.connect();
     graph.addCells([elementJSON('e1'), elementJSON('e2', 100, 0)]);
     await act(async () => {});
-    projection.syncFromGraph();
 
     const oldModel = graph.getCell('e1');
     oldModel.remove();
@@ -160,13 +160,10 @@ describe('external graph — undo of a delete (element with a link)', () => {
     // would receive stale removals in unrelated batches.
     const graph = createExternalGraph();
     const deltas: string[][] = [];
-    const projection = graphProjection({
-      graph,
-      onIncrementalCellsChange: ({ removed }) => deltas.push([...removed].map(String)),
-    });
+    const projection = graphProjection({ graph });
+    projection.connect({ onIncrementalCellsChange: ({ removed }) => deltas.push([...removed].map(String)) });
     graph.addCells([elementJSON('e1'), elementJSON('e2', 100, 0)]);
     await act(async () => {});
-    projection.syncFromGraph();
 
     graph.getCell('e1').remove();
     await act(async () => {});
@@ -192,9 +189,9 @@ describe('external graph — undo of a delete (element with a link)', () => {
     // holds it. That must never delete the live cell's record.
     const graph = createExternalGraph();
     const projection = graphProjection({ graph });
+    projection.connect();
     graph.addCells([elementJSON('e1'), elementJSON('e2', 100, 0), linkJSON('l1', 'e1', 'e2')]);
     await act(async () => {});
-    projection.syncFromGraph();
     expect(projection.cells.getSize()).toBe(3);
 
     graph.trigger('layout:update', {

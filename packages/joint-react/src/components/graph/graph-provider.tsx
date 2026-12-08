@@ -1,18 +1,13 @@
 import type { dia } from '@joint/core';
-import React, { memo, useLayoutEffect, useRef } from 'react';
+import React, { memo, useEffect, useLayoutEffect } from 'react';
 import { useLatestRef } from '../../hooks/use-latest-ref';
-import { simpleScheduler } from '../../utils/scheduler';
-import { useImperativeApi } from '../../hooks/use-imperative-api';
+import { useModel } from '../../hooks/use-model';
 import { GraphStoreContext } from '../../context';
 import { GraphStore } from '../../store';
 import type { AutoSizeOrigin } from '../../store/measurement';
-import type { ControlledSyncResult } from '../../store/graph-store';
 import type { OnIncrementalCellsChange } from '../../store/graph-projection';
 import type { ElementJSONInit, LinkJSONInit, CellInput } from '../../types/cell.types';
 import type { LayerRecord } from '../../types/layer.types';
-
-/** The result of a controlled sync that had nothing to apply. */
-const NOTHING_TO_SYNC: ControlledSyncResult = { areCellsApplied: true, hasOutsideLayerChange: false };
 
 /** Cells array accepted by GraphProvider. */
 type ProviderCells<Element extends ElementJSONInit, Link extends LinkJSONInit> = ReadonlyArray<
@@ -157,14 +152,12 @@ type GraphProviderBaseInternalProps = GraphProviderProps<ElementJSONInit, LinkJS
  * The exported {@link GraphProvider} re-types this base to the caller's `<Element,
  * Link>` parameters.
  * @param props - GraphProvider props.
- * @returns The rendered graph context provider or null while loading.
+ * @returns The rendered graph context provider.
  */
 function GraphBase(props: Readonly<GraphProviderBaseInternalProps>): React.ReactNode {
   const {
     children,
     store,
-    onIncrementalCellsChange,
-    onCellsChange,
     graph,
     cellNamespace,
     layerNamespace,
@@ -174,164 +167,48 @@ function GraphBase(props: Readonly<GraphProviderBaseInternalProps>): React.React
     cells,
     initialLayers,
     layers,
-    onLayersChange,
   } = props;
 
-  const isControlled = !!cells;
-  const hasControlledLayers = !!layers;
-  const onLayersChangeRef = useLatestRef(onLayersChange);
-  const layersRef = useLatestRef(layers);
-  const cellsRef = useLatestRef(cells);
-  const lastAppliedCellsRef = useRef<typeof cells>(undefined);
-  // Layers are re-reconciled only when their reference changes, so a drag frame
-  // in controlled mode does zero layer work. Cleared on a graph-origin change so
-  // a parent that ignores it still gets its array re-applied on the next commit.
-  const lastAppliedLayersRef = useRef<typeof layers>(undefined);
-  // The store the two refs above describe; a new store invalidates them.
-  const appliedStoreRef = useRef<GraphStore<ElementJSONInit, LinkJSONInit> | null>(null);
+  // Read by the store whenever the graph changes, so it always sees the
+  // latest render's controlled arrays and handlers.
+  const propsRef = useLatestRef(props);
 
-  // `initialCells` seed the graph once. A dev-server Fast Refresh re-runs the
-  // mount effect below (destroying and re-creating the store) while this ref
-  // survives, so an external `graph` is adopted as it is instead of being
-  // re-seeded — the user's runtime edits stay. An internally created graph was
-  // cleared by `destroy()` and has to be seeded again.
-  const hasSeededExternalGraphRef = useRef(false);
+  // The store owns the data; the provider only creates it and hands it the
+  // props. It survives what hides the provider without unmounting it and
+  // follows the graph only while connected: a `<Suspense>` that suspends again
+  // or an `<Activity>` that hides the provider disconnects it, and showing it
+  // again connects the same store, which catches up with the graph.
+  const { graphStore } = useModel(() => {
+    const createdStore =
+      store ??
+      new GraphStore<ElementJSONInit, LinkJSONInit>({
+        graph,
+        cellNamespace,
+        layerNamespace,
+        cellModel,
+        initialCells: cells ?? initialCells,
+        initialLayers: layers ?? initialLayers,
+        autoSizeOrigin,
+      });
+    return { graphStore: createdStore, connect: () => createdStore.connect(propsRef) };
+    // Created once: a new `store` or `graph` prop is not adopted.
+  }, []);
 
-  const { instance, ref } = useImperativeApi<GraphStore<ElementJSONInit, LinkJSONInit>>(
-    {
-      onLoad() {
-        const shouldSeed = !graph || !hasSeededExternalGraphRef.current;
-        hasSeededExternalGraphRef.current = !!graph;
-        const graphStore =
-          store ??
-          new GraphStore<ElementJSONInit, LinkJSONInit>({
-            graph,
-            cellNamespace,
-            layerNamespace,
-            cellModel,
-            initialCells: shouldSeed ? (cells ?? initialCells ?? []) : undefined,
-            initialLayers: shouldSeed ? (layers ?? initialLayers) : undefined,
-            autoSizeOrigin,
-          });
-        // Subscribe before the ready render exposes children: their layout effects
-        // run before this provider's effects and may already change the layers.
-        const { syncControlled, graphProjection } = graphStore;
-        let isActive = true;
-        // One closure per ownership lifetime lets the scheduler dedupe a burst.
-        const revert = () => {
-          const controlledLayers = layersRef.current;
-          if (!isActive || !controlledLayers) return;
-          // Controlled cells skipped by a superseded sync are re-applied with the layers.
-          const skippedCells = lastAppliedCellsRef.current === undefined ? cellsRef.current : undefined;
-          const result = syncControlled(skippedCells, controlledLayers);
-          if (!result.areCellsApplied) return;
-          if (!result.hasOutsideLayerChange) lastAppliedLayersRef.current = controlledLayers;
-          if (skippedCells) lastAppliedCellsRef.current = skippedCells;
-        };
-        // The parent's own controlled sync is not echoed here.
-        const unsubscribeLayers = graphProjection.layers.subscribeToOutsideChanges(() => {
-          lastAppliedLayersRef.current = undefined;
-          const handler = onLayersChangeRef.current;
-          if (handler) {
-            handler(graphProjection.layers.getSnapshot());
-            return;
-          }
-          // Defer controlled reverts rather than re-entering the notification loop.
-          simpleScheduler(revert);
-        });
-        return {
-          cleanup() {
-            // The provider owns the subscription even when it adopts a store.
-            // A queued revert must never mutate an external graph after teardown.
-            isActive = false;
-            unsubscribeLayers();
-            if (store) return;
-            graphStore.destroy(!!graph);
-          },
-          instance: graphStore,
-        };
-      },
-    },
-    []
+  // Cells and layers go in one write: a cell may name a layer declared in the
+  // same commit. The store skips an array it already wrote.
+  useLayoutEffect(() => {
+    graphStore.syncControlled(cells, layers);
+  }, [graphStore, cells, layers]);
+
+  // Readers shown again by an `<Activity>` subscribe in their passive effects,
+  // after the store caught up with the graph: this runs after them.
+  useEffect(() => graphStore.graphProjection.notifyReaders(), [graphStore]);
+
+  return (
+    <GraphStoreContext.Provider value={graphStore}>
+      {children}
+    </GraphStoreContext.Provider>
   );
-
-  // Keyed on the store INSTANCE (not a ready boolean): when the store is
-  // re-created while mounted (e.g. a Fast Refresh re-runs the mount effect),
-  // the fresh instance must be re-wired and, in controlled mode, re-seeded
-  // from the current `cells`.
-  useLayoutEffect(() => {
-    // In the commit that re-creates the store, `instance` is still the
-    // destroyed one (its state lands next render) while `ref` already holds the
-    // new one: skip, the re-render wires the live store.
-    if (!instance || instance !== ref.current) return;
-    const { setOnIncrementalCellsChange, syncControlled, graphProjection } = instance;
-    // A re-created store has seen none of the controlled arrays: re-seed it in full.
-    if (appliedStoreRef.current !== instance) {
-      appliedStoreRef.current = instance;
-      lastAppliedCellsRef.current = undefined;
-      lastAppliedLayersRef.current = undefined;
-    }
-    /** The controlled layers, or `undefined` when the same reference was already applied. */
-    const layersToApply = () =>
-      hasControlledLayers && layers !== lastAppliedLayersRef.current ? layers : undefined;
-    setOnIncrementalCellsChange((changeSet) => {
-      onIncrementalCellsChange?.(changeSet);
-      if (onCellsChange) {
-        onCellsChange(graphProjection.cells.getSnapshot());
-        return;
-      }
-      if (isControlled) {
-        // Same React-origin apply as the effect below, recorded so the next
-        // commit skips what landed.
-        const nextLayers = layersToApply();
-        const result = syncControlled(cells, nextLayers);
-        if (!result.areCellsApplied) {
-          lastAppliedCellsRef.current = undefined;
-          lastAppliedLayersRef.current = undefined;
-        } else if (nextLayers && !result.hasOutsideLayerChange) {
-          lastAppliedLayersRef.current = nextLayers;
-        }
-      }
-    });
-    // Controlled layers ride along with controlled cells in ONE commit: joint-core
-    // throws on a cell naming a layer that does not exist yet, and refuses to
-    // remove a layer until its cells are gone — so the two cannot be applied by
-    // separate effects. When the cells reference is unchanged nothing can have
-    // left a layer, so a layers-only change skips the O(n) cells diff.
-    if (isControlled) {
-      const nextLayers = layersToApply();
-      const cellsToApply = cells === lastAppliedCellsRef.current ? undefined : (cells ?? []);
-      const result =
-        cellsToApply || nextLayers ? syncControlled(cellsToApply, nextLayers) : NOTHING_TO_SYNC;
-      // A graph listener may replace the layers midway: record only what
-      // landed, so the next commit or revert re-applies the rest.
-      lastAppliedCellsRef.current = result.areCellsApplied ? cells : undefined;
-      lastAppliedLayersRef.current =
-        result.areCellsApplied && !result.hasOutsideLayerChange ? layers : undefined;
-    }
-  }, [
-    instance,
-    onIncrementalCellsChange,
-    onCellsChange,
-    ref,
-    isControlled,
-    hasControlledLayers,
-    cells,
-    layers,
-  ]);
-
-  // With uncontrolled cells nothing else applies controlled layers, so do it here.
-  useLayoutEffect(() => {
-    if (!instance || instance !== ref.current || isControlled || !hasControlledLayers) return;
-    const { hasOutsideLayerChange } = instance.syncControlled(undefined, layers);
-    lastAppliedLayersRef.current = hasOutsideLayerChange ? undefined : layers;
-  }, [instance, ref, isControlled, hasControlledLayers, layers]);
-
-  if (!instance) {
-    return null;
-  }
-
-  return <GraphStoreContext.Provider value={instance}>{children}</GraphStoreContext.Provider>;
 }
 
 /**

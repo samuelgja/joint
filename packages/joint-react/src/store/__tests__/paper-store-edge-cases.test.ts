@@ -6,6 +6,7 @@ import { PaperView } from '../../mvc/paper';
 describe('PaperStore — externalPaper adoption', () => {
   it('overrides onViewMountChange on the adopted paper to relay into the graph store', () => {
     const graphStore = new GraphStore({});
+    graphStore.connect();
     const externalPaper = new PaperView({
       model: graphStore.graph,
       id: 'external-paper',
@@ -35,6 +36,7 @@ describe('PaperStore — externalPaper adoption', () => {
 describe('PaperStore — afterRender re-entrance guard', () => {
   it('skips when invoked re-entrantly during the same processing pass', () => {
     const graphStore = new GraphStore({});
+    graphStore.connect();
     const paperStore = new PaperStore({
       graphStore,
       paperOptions: {},
@@ -74,6 +76,7 @@ describe('PaperStore — afterRender re-entrance guard', () => {
 describe('PaperStore.addPendingLinkChanges + flush', () => {
   it('queues link changes and flushes via setPaperViews after afterRender runs', async () => {
     const graphStore = new GraphStore({});
+    graphStore.connect();
     const paperStore = new PaperStore({
       graphStore,
       paperOptions: {},

@@ -9,6 +9,7 @@ const noneVisible: dia.Paper.Options['cellVisibility'] = () => false;
 function makeOwnershipStore() {
   const graph = new dia.Graph();
   const graphStore = new GraphStore({ graph });
+  graphStore.connect();
   const paperStore = new PaperStore({
     graphStore,
     paperOptions: { cellVisibility: allVisible },
@@ -23,6 +24,7 @@ describe('PaperStore', () => {
     it('should create a PaperStore with paper instance', () => {
       const graph = new dia.Graph();
       const graphStore = new GraphStore({ graph });
+      graphStore.connect();
 
       const paperStore = new PaperStore({
         graphStore,
@@ -38,6 +40,7 @@ describe('PaperStore', () => {
     it('should set up paper with correct options', () => {
       const graph = new dia.Graph();
       const graphStore = new GraphStore({ graph });
+      graphStore.connect();
 
       const paperStore = new PaperStore({
         graphStore,
@@ -55,6 +58,7 @@ describe('PaperStore', () => {
     it('should apply transform when provided', () => {
       const graph = new dia.Graph();
       const graphStore = new GraphStore({ graph });
+      graphStore.connect();
       const matrixSpy = jest.spyOn(PaperView.prototype, 'matrix');
 
       try {
@@ -83,6 +87,7 @@ describe('PaperStore', () => {
     it('should enable visible magnet highlighting while dragging links by default', () => {
       const graph = new dia.Graph();
       const graphStore = new GraphStore({ graph });
+      graphStore.connect();
 
       const paperStore = new PaperStore({
         graphStore,
@@ -104,6 +109,7 @@ describe('PaperStore', () => {
     it('should allow overriding markAvailable and magnetAvailability highlighting', () => {
       const graph = new dia.Graph();
       const graphStore = new GraphStore({ graph });
+      graphStore.connect();
 
       const paperStore = new PaperStore({
         graphStore,
@@ -133,6 +139,7 @@ describe('PaperStore', () => {
     it('should call paper.remove() when destroy is called', () => {
       const graph = new dia.Graph();
       const graphStore = new GraphStore({ graph });
+      graphStore.connect();
 
       const paperStore = new PaperStore({
         graphStore,
@@ -150,6 +157,7 @@ describe('PaperStore', () => {
     it('should be safe to call destroy multiple times', () => {
       const graph = new dia.Graph();
       const graphStore = new GraphStore({ graph });
+      graphStore.connect();
 
       const paperStore = new PaperStore({
         graphStore,
@@ -167,6 +175,7 @@ describe('PaperStore', () => {
     it('should unregister paper update callback on destroy', () => {
       const graph = new dia.Graph();
       const graphStore = new GraphStore({ graph });
+      graphStore.connect();
 
       const paperStore = new PaperStore({
         graphStore,
@@ -186,6 +195,7 @@ describe('PaperStore', () => {
     it('should clean up paper DOM element', () => {
       const graph = new dia.Graph();
       const graphStore = new GraphStore({ graph });
+      graphStore.connect();
       const paperElement = document.createElement('div');
       document.body.append(paperElement);
 
@@ -214,6 +224,7 @@ describe('PaperStore', () => {
     it('should return model geometry for root element node', () => {
       const graph = new dia.Graph();
       const graphStore = new GraphStore({ graph });
+      graphStore.connect();
 
       const paperStore = new PaperStore({
         graphStore,
@@ -240,6 +251,7 @@ describe('PaperStore', () => {
     it('should return SVG bounding box for port magnet nodes, not model geometry', () => {
       const graph = new dia.Graph();
       const graphStore = new GraphStore({ graph });
+      graphStore.connect();
 
       const paperStore = new PaperStore({
         graphStore,
@@ -284,6 +296,7 @@ describe('PaperStore', () => {
     it('should allow user to override measureNode', () => {
       const graph = new dia.Graph();
       const graphStore = new GraphStore({ graph });
+      graphStore.connect();
       const customMeasureNode = jest.fn();
 
       const paperStore = new PaperStore({
@@ -305,6 +318,7 @@ describe('PaperStore', () => {
     it('should call paper.remove() when GraphStore removePaper is called', () => {
       const graph = new dia.Graph();
       const graphStore = new GraphStore({ graph });
+      graphStore.connect();
 
       const { paperStore, remove } = graphStore.addPaper('test-paper', {
         paperOptions: {},
@@ -323,6 +337,7 @@ describe('PaperStore', () => {
     it('should call paper.remove() for all papers when GraphStore is destroyed', () => {
       const graph = new dia.Graph();
       const graphStore = new GraphStore({ graph });
+      graphStore.connect();
 
       graphStore.addPaper('paper-1', {
         paperOptions: {},
@@ -346,6 +361,7 @@ describe('PaperStore', () => {
     it('should call paper.remove() when GraphStore is destroyed with external graph', () => {
       const graph = new dia.Graph();
       const graphStore = new GraphStore({ graph });
+      graphStore.connect();
 
       graphStore.addPaper('test-paper', {
         paperOptions: {},
@@ -372,6 +388,7 @@ describe('PaperStore', () => {
     it('seeds nativeCellVisibility from paperOptions in the constructor', () => {
       const graph = new dia.Graph();
       const graphStore = new GraphStore({ graph });
+      graphStore.connect();
       const paperStore = new PaperStore({
         graphStore,
         paperOptions: { cellVisibility: allVisible },

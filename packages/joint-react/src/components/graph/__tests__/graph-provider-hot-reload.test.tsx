@@ -39,7 +39,6 @@ import type * as RTLModule from '@testing-library/react';
 import type * as CoreModule from '@joint/core';
 import type * as ContextModule from '../../../context';
 import type * as StoreModule from '../../../store';
-import type * as ImperativeApiModule from '../../../hooks/use-imperative-api';
 import type * as PortalPaperHookModule from '../../../hooks/use-create-portal-paper';
 import type * as MvcPaperModule from '../../../mvc/paper';
 import type * as ElementModelModule from '../../../mvc/element-model';
@@ -79,7 +78,6 @@ rtl.configure({ reactStrictMode: false });
 const core: typeof CoreModule = require('@joint/core');
 const contextModule: typeof ContextModule = require('../../../context');
 const storeModule: typeof StoreModule = require('../../../store');
-const imperativeApiModule: typeof ImperativeApiModule = require('../../../hooks/use-imperative-api');
 const portalPaperHookModule: typeof PortalPaperHookModule = require('../../../hooks/use-create-portal-paper');
 const mvcPaperModule: typeof MvcPaperModule = require('../../../mvc/paper');
 
@@ -126,7 +124,6 @@ function requireGraphProviderV2(): typeof GraphProviderModule {
   return reevaluateModule('../graph-provider', {
     '../../../context': contextModule,
     '../../../store': storeModule,
-    '../../../hooks/use-imperative-api': imperativeApiModule,
   });
 }
 
@@ -249,11 +246,10 @@ describe('GraphProvider — Fast Refresh (HMR) of graph-provider.tsx', () => {
 
     hotReloadGraphProvider();
 
-    // The refresh re-ran GraphProvider's mount effect, destroying the old
-    // store and creating a fresh one. The fresh store must be published to
-    // consumers…
+    // The refresh re-ran GraphProvider's effects. The store lives in state, so
+    // the same store is reconnected and stays published to consumers…
     await rtl.waitFor(() => {
-      expect(capturedStore).not.toBe(storeBeforeRefresh);
+      expect(capturedStore).toBe(storeBeforeRefresh);
     });
 
     // …the subtree must NOT remount (Fast Refresh preserves component state)…
@@ -269,7 +265,7 @@ describe('GraphProvider — Fast Refresh (HMR) of graph-provider.tsx', () => {
     // fit the canvas on the first pass (`if (isInitial) fit()`) run again.
     expect(measuredCalls.at(-1)).toBe(true);
 
-    // The re-created store is live end-to-end: an imperative graph edit still
+    // The reconnected store is live end-to-end: an imperative graph edit still
     // reaches both the paper (new element view) and subscribed hooks.
     rtl.act(() => {
       requireCapturedStore().graph.addCell(extraCell);
@@ -280,7 +276,7 @@ describe('GraphProvider — Fast Refresh (HMR) of graph-provider.tsx', () => {
     });
   });
 
-  // Regression: the re-created store re-ran `graph.resetCells(initialCells)`
+  // Regression: a re-created store re-ran `graph.resetCells(initialCells)`
   // on the user's own graph, wiping every edit made since mount.
   it('adopts an external graph without re-seeding it', async () => {
     const externalGraph = new core.dia.Graph(
@@ -310,7 +306,7 @@ describe('GraphProvider — Fast Refresh (HMR) of graph-provider.tsx', () => {
     hotReloadGraphProvider();
 
     await rtl.waitFor(() => {
-      expect(capturedStore).not.toBe(storeBeforeRefresh);
+      expect(capturedStore).toBe(storeBeforeRefresh);
     });
     expect(requireCapturedStore().graph).toBe(externalGraph);
     expect(externalGraph.getCells().map((cell) => cell.id)).toEqual(['e1', 'e2', 'l1', 'e3']);

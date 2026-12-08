@@ -58,14 +58,18 @@ function createScenario(count: number, withSnapshot: boolean): Scenario {
     elements.push(cell);
   }
   const scenario: Scenario = { graph, store, elements, counter: 0, lastLength: 0 };
-  store.setOnIncrementalCellsChange(() => {
-    scenario.counter += 1;
-    if (withSnapshot) {
-      // What a controlled-mode consumer now stores in React state: the immutable
-      // snapshot reference itself — no copy. Record its length so the read is not
-      // dead-code-eliminated by the optimizer.
-      scenario.lastLength = store.graphProjection.cells.getSnapshot().length;
-    }
+  store.connect({
+    current: {
+      onIncrementalCellsChange: () => {
+        scenario.counter += 1;
+        if (withSnapshot) {
+          // What a controlled-mode consumer now stores in React state: the immutable
+          // snapshot reference itself — no copy. Record its length so the read is not
+          // dead-code-eliminated by the optimizer.
+          scenario.lastLength = store.graphProjection.cells.getSnapshot().length;
+        }
+      },
+    },
   });
   return scenario;
 }

@@ -1,8 +1,30 @@
 import type { dia } from '@joint/core';
 import type { ElementJSONInit, LinkJSONInit } from '../../types/cell.types';
+import type { LinkLabel } from '../../presets/link-labels';
 import { isShallowEqual, isPositionEqual, isSizeEqual } from '../../utils/selector-utils';
 import { mapAttributesToElement } from './element-mapper';
 import { mapAttributesToLink } from './link-mapper';
+
+/**
+ * Whether two `labelMap`s hold the same labels. The mapper rebuilds `labelMap`
+ * on every read, so its reference alone never matches.
+ * @param a - previous `labelMap`
+ * @param b - next `labelMap`
+ * @returns true when both have the same ids with shallow-equal labels
+ */
+function isLabelMapEqual(
+  a: Record<string, LinkLabel> | undefined,
+  b: Record<string, LinkLabel> | undefined
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const keysA = Object.keys(a);
+  if (keysA.length !== Object.keys(b).length) return false;
+  for (const key of keysA) {
+    if (!isShallowEqual(a[key], b[key])) return false;
+  }
+  return true;
+}
 
 /* eslint-disable sonarjs/cognitive-complexity -- ref-identity fast paths are
    intentionally inlined here; splitting them would defeat the optimization. */
@@ -10,7 +32,9 @@ import { mapAttributesToLink } from './link-mapper';
  * Merge a newly-mapped cell record with the previous one, preserving reference
  * identity wherever possible.
  *
- * - `data` / `position` / `size` sub-refs are reused when structurally equal.
+ * - `data` / `position` / `size` / `labelMap` sub-refs are reused when
+ *   structurally equal. `position` / `size` are written only when defined, so a
+ *   link record never gains keys the next mapping lacks.
  * - **Fast path:** when every top-level key also strict-equals the previous
  *   record, returns `previous` itself. The container then sees
  *   `isStrictEqual(previous, value) === true` and skips the subscriber fire
@@ -37,18 +61,24 @@ export function mergeCellRecord<Element extends ElementJSONInit, Link extends Li
     ? previousPosition
     : nextPosition;
   const mergedSize = isSizeEqual(previousSize, nextSize) ? previousSize : nextSize;
+  const previousLabelMap = (previous as LinkJSONInit).labelMap;
+  const nextLabelMap = (next as LinkJSONInit).labelMap;
+  const mergedLabelMap = isLabelMapEqual(previousLabelMap, nextLabelMap)
+    ? previousLabelMap
+    : nextLabelMap;
 
   if (
     mergedData === previousData &&
     mergedPosition === previousPosition &&
-    mergedSize === previousSize
+    mergedSize === previousSize &&
+    mergedLabelMap === previousLabelMap
   ) {
     const previousKeys = Object.keys(previous);
     const nextKeys = Object.keys(next);
     if (previousKeys.length === nextKeys.length) {
       let allMatch = true;
       for (const key of nextKeys) {
-        if (key === 'data' || key === 'position' || key === 'size') continue;
+        if (key === 'data' || key === 'position' || key === 'size' || key === 'labelMap') continue;
         if (previous[key] !== next[key]) {
           allMatch = false;
           break;
@@ -58,12 +88,11 @@ export function mergeCellRecord<Element extends ElementJSONInit, Link extends Li
     }
   }
 
-  return {
-    ...next,
-    data: mergedData,
-    position: mergedPosition,
-    size: mergedSize,
-  } as Element | Link;
+  const merged: Record<string, unknown> = { ...next, data: mergedData };
+  if (mergedPosition !== undefined) merged.position = mergedPosition;
+  if (mergedSize !== undefined) merged.size = mergedSize;
+  if (mergedLabelMap !== undefined) merged.labelMap = mergedLabelMap;
+  return merged as Element | Link;
 }
 /* eslint-enable sonarjs/cognitive-complexity */
 

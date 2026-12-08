@@ -229,7 +229,7 @@ export function useCreatePortalPaper(
     return { elementIds: elements, linkIds: links };
   }, [allCellIds, graphStore]);
 
-  const featuresContext = useContext(PaperFeaturesContext);
+  const connectPaperFeatures = useContext(PaperFeaturesContext);
 
   const selectPaperVersion = useMemo(() => createSelectPaperVersion(id), [id]);
 
@@ -302,6 +302,16 @@ export function useCreatePortalPaper(
   const eventHandlers = useMemo(() => extractEventsFromPaperProps(paperOptions), [paperOptions]);
   useOnEvents(paperStore, eventHandlers, subscribeToPaperEvents);
 
+  // Declared before the effect that adds the paper, so on a hide or unmount the
+  // features disconnect while the paper still exists. On a show, this runs
+  // before the paper is added again, with the store of the last render, which
+  // was removed on the hide: it connects only to the registered store.
+  useLayoutEffect(() => {
+    if (!connectPaperFeatures || !paperStore) return;
+    if (graphStore.getPaperStore(id) !== paperStore) return;
+    return connectPaperFeatures(paperStore);
+  }, [connectPaperFeatures, graphStore, id, paperStore]);
+
   useLayoutEffect(() => {
     const hostElementForCreation = nodeRef?.current;
 
@@ -338,16 +348,8 @@ export function useCreatePortalPaper(
 
     // Expose the resolved native callback so a feature that claims ownership
     // (e.g. a virtual-rendering scroller) can route it into its own logic.
-    // Set before the deferred-feature loop runs so the feature sees it.
+    // Set here, before the paper features connect in a later commit.
     paperStore.nativeCellVisibility = cellVisibilityCallback;
-
-    // Call deferred features registered before paper mounted.
-    if (featuresContext) {
-      for (const [, onAddFeature] of featuresContext.features) {
-        const feature = onAddFeature({ graphStore, paperStore, asChildren: true });
-        graphStore.setPaperFeature(id, feature);
-      }
-    }
 
     return () => {
       paperRef.current = null;
@@ -359,8 +361,8 @@ export function useCreatePortalPaper(
     // One paper store per (graph store, paper id); the remaining options are
     // intentionally captured only on (re-)registration and pushed later by the
     // update effect below. Keyed on the store itself: a Paper that stays mounted
-    // while its GraphProvider re-creates the store (a dev-server Fast Refresh)
-    // must re-register on the new one or the canvas goes blank.
+    // while the graph store it renders into changes must re-register on the
+    // new one or the canvas goes blank.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [graphStore, id]);
 

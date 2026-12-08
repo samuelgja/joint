@@ -50,7 +50,8 @@ export function isPositionEqual(a?: ElementPosition, b?: ElementPosition): boole
 }
 
 /**
- * Shallow-compare two readonly arrays by length and element identity (`===`).
+ * Shallow-compare two readonly arrays by length and element identity with
+ * `Object.is`, as React compares dependencies: `NaN` equals `NaN`.
  * @param a - first array
  * @param b - second array
  * @returns true when both arrays have the same length and the same element refs
@@ -59,7 +60,7 @@ export function areArraysShallowEqual<T>(a: readonly T[], b: readonly T[]): bool
   if (a === b) return true;
   if (a.length !== b.length) return false;
   for (const [index, value] of a.entries()) {
-    if (value !== b[index]) return false;
+    if (!Object.is(value, b[index])) return false;
   }
   return true;
 }

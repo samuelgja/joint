@@ -62,6 +62,7 @@ function makeFeature(id: string, instance: unknown = {}): Feature & { clean: jes
 describe('GraphStore feature lifecycle', () => {
   it('setGraphFeature stores the feature and bumps the graphFeaturesVersion', () => {
     const store = new GraphStore({});
+    store.connect();
     const initialVersion = store.internalState.get().graphFeaturesVersion;
     const feature = makeFeature('a');
 
@@ -74,6 +75,7 @@ describe('GraphStore feature lifecycle', () => {
 
   it('removeGraphFeature calls clean and removes the entry', () => {
     const store = new GraphStore({});
+    store.connect();
     const feature = makeFeature('a');
     store.setGraphFeature(feature);
 
@@ -86,12 +88,14 @@ describe('GraphStore feature lifecycle', () => {
 
   it('removeGraphFeature on a missing id is a no-op', () => {
     const store = new GraphStore({});
+    store.connect();
     expect(() => store.removeGraphFeature('missing')).not.toThrow();
     store.destroy(false);
   });
 
   it('removeGraphFeature tolerates a feature without a clean function', () => {
     const store = new GraphStore({});
+    store.connect();
     const feature: Feature = { id: 'no-clean', instance: {} };
     store.setGraphFeature(feature);
 
@@ -102,6 +106,7 @@ describe('GraphStore feature lifecycle', () => {
 
   it('destroy() invokes clean() on every registered feature', () => {
     const store = new GraphStore({});
+    store.connect();
     const a = makeFeature('a');
     const b = makeFeature('b');
     store.setGraphFeature(a);
@@ -116,6 +121,7 @@ describe('GraphStore feature lifecycle', () => {
 
   it('setPaperFeature throws when paper does not exist', () => {
     const store = new GraphStore({});
+    store.connect();
     expect(() => store.setPaperFeature('missing', makeFeature('a'))).toThrow(
       /Paper with id missing not found/
     );
@@ -124,6 +130,7 @@ describe('GraphStore feature lifecycle', () => {
 
   it('setPaperFeature stores the feature and bumps that paper version', () => {
     const store = new GraphStore({});
+    store.connect();
     store.addPaper('p1', { paperOptions: {} });
     const versionBefore = store.internalState.get().papers.p1.version;
 
@@ -138,6 +145,7 @@ describe('GraphStore feature lifecycle', () => {
 
   it('setPaperFeature skips version bump when re-registering the same instance', () => {
     const store = new GraphStore({});
+    store.connect();
     store.addPaper('p1', { paperOptions: {} });
     const feature = makeFeature('feat-1');
     store.setPaperFeature('p1', feature);
@@ -151,6 +159,7 @@ describe('GraphStore feature lifecycle', () => {
 
   it('setGraphFeature skips version bump when re-registering the same instance', () => {
     const store = new GraphStore({});
+    store.connect();
     const feature = makeFeature('a');
     store.setGraphFeature(feature);
     const versionAfterFirst = store.internalState.get().graphFeaturesVersion;
@@ -163,6 +172,7 @@ describe('GraphStore feature lifecycle', () => {
 
   it('removePaperFeature calls clean, removes the entry, and bumps the paper version', () => {
     const store = new GraphStore({});
+    store.connect();
     store.addPaper('p1', { paperOptions: {} });
     const feature = makeFeature('feat-1');
     store.setPaperFeature('p1', feature);
@@ -179,6 +189,7 @@ describe('GraphStore feature lifecycle', () => {
 
   it('removePaperFeature releases cellVisibility ownership held by the removed feature', () => {
     const store = new GraphStore({});
+    store.connect();
     store.addPaper('p1', { paperOptions: {} });
     const feature = makeFeature('feat-1');
     store.setPaperFeature('p1', feature);
@@ -195,12 +206,14 @@ describe('GraphStore feature lifecycle', () => {
 
   it('removePaperFeature is a no-op when paper is missing', () => {
     const store = new GraphStore({});
+    store.connect();
     expect(() => store.removePaperFeature('missing', 'a')).not.toThrow();
     store.destroy(false);
   });
 
   it('removePaperFeature is a no-op when feature is missing', () => {
     const store = new GraphStore({});
+    store.connect();
     store.addPaper('p1', { paperOptions: {} });
     const versionBefore = store.internalState.get().papers.p1.version;
 
@@ -218,10 +231,11 @@ describe('GraphStore feature notification timing (StrictMode reactivity)', () =>
   // leaving consumers stuck on a stale snapshot (the real-world symptom: the
   // <Diagram> interactions never see a late-registering <Selection> and bind the
   // pan handler, so Shift+drag pans instead of selecting). `sync=true` is the
-  // contract useCreateFeature's effect-phase register/unregister relies on.
+  // contract an effect-phase register/unregister relies on.
 
   it('setPaperFeature notifies subscribers synchronously when sync=true', async () => {
     const store = new GraphStore({});
+    store.connect();
     store.addPaper('p1', { paperOptions: {} });
     await flush(); // drain the addPaper snapshot notification
 
@@ -239,6 +253,7 @@ describe('GraphStore feature notification timing (StrictMode reactivity)', () =>
 
   it('setPaperFeature defers notification to a microtask by default (sync=false)', async () => {
     const store = new GraphStore({});
+    store.connect();
     store.addPaper('p1', { paperOptions: {} });
     await flush();
 
@@ -257,6 +272,7 @@ describe('GraphStore feature notification timing (StrictMode reactivity)', () =>
 
   it('removePaperFeature notifies subscribers synchronously when sync=true', async () => {
     const store = new GraphStore({});
+    store.connect();
     store.addPaper('p1', { paperOptions: {} });
     store.setPaperFeature('p1', makeFeature('feat-1'), true);
     await flush();
@@ -274,6 +290,7 @@ describe('GraphStore feature notification timing (StrictMode reactivity)', () =>
 
   it('graph features also honor synchronous notification when sync=true', () => {
     const store = new GraphStore({});
+    store.connect();
     const listener = jest.fn();
     const unsubscribe = store.internalState.subscribe(listener);
 
@@ -287,8 +304,9 @@ describe('GraphStore feature notification timing (StrictMode reactivity)', () =>
 });
 
 describe('GraphStore.applyControlled', () => {
-  it('routes through graphProjection.updateGraph with the react-origin flag', () => {
+  it('routes through graphProjection.updateGraph', () => {
     const store = new GraphStore({});
+    store.connect();
     const spy = jest.spyOn(store.graphProjection, 'updateGraph');
     const cells: readonly CellRecord[] = [
       {
@@ -299,7 +317,7 @@ describe('GraphStore.applyControlled', () => {
       } as CellRecord,
     ];
     store.applyControlled(cells);
-    expect(spy).toHaveBeenCalledWith({ cells, flag: 'updateFromReact' });
+    expect(spy).toHaveBeenCalledWith({ cells, metadata: undefined });
     store.destroy(false);
   });
 });
@@ -316,6 +334,7 @@ describe('GraphStore observer wiring', () => {
         } as CellRecord,
       ],
     });
+    store.connect();
 
     // Reach into the observer indirectly: invoke setMeasuredNode and then
     // trigger a resize that exercises the onBatchUpdate path. We can also
@@ -341,6 +360,7 @@ describe('GraphStore observer wiring', () => {
         } as CellRecord,
       ],
     });
+    store.connect();
 
     const node = document.createElement('div');
     const cleanup = store.measurement.observe({ id: 'a', node });
@@ -351,6 +371,7 @@ describe('GraphStore observer wiring', () => {
 
   it('isElement classifies element-typed cells', () => {
     const store = new GraphStore({});
+    store.connect();
     expect(
       store.isElement({
         id: 'a',
@@ -368,6 +389,7 @@ describe('GraphStore observer wiring', () => {
 
   it('isLink classifies link-typed cells', () => {
     const store = new GraphStore({});
+    store.connect();
     expect(
       store.isLink({
         id: 'l',
@@ -387,6 +409,7 @@ describe('GraphStore observer wiring', () => {
 describe('GraphStore.clearViewForElementAndLinks', () => {
   it('propagates pending link changes to the matching paper store', async () => {
     const store = new GraphStore<CellRecord, CellRecord>({});
+    store.connect();
     store.graph.addCell({
       id: 'a',
       type: 'element',
@@ -448,6 +471,7 @@ describe('GraphStore.clearViewForElementAndLinks', () => {
 
   it('returns early when the cell view is not found', () => {
     const store = new GraphStore<CellRecord, CellRecord>({});
+    store.connect();
     const getCellView = jest.fn(() => {
       // explicit no-return to satisfy linter while emulating "not found"
     });
@@ -461,6 +485,7 @@ describe('GraphStore.clearViewForElementAndLinks', () => {
 describe('GraphStore.setPaperViews', () => {
   it('triggers the layout-update event with the changes payload', () => {
     const store = new GraphStore({});
+    store.connect();
     store.addPaper('p1', { paperOptions: {} });
     const triggerSpy = jest.spyOn(store.graph, 'trigger');
     const changes = new Map<string, { type: 'change'; data: dia.Cell }>();
@@ -475,6 +500,7 @@ describe('GraphStore initial seed without controlled or initial cells', () => {
     const graph = createGraph();
     const resetSpy = jest.spyOn(graph, 'resetCells');
     const store = new GraphStore({ graph });
+    store.connect();
     expect(resetSpy).not.toHaveBeenCalled();
     store.destroy(true);
   });
@@ -497,6 +523,7 @@ describe('GraphStore size observer integration', () => {
         } as CellRecord,
       ],
     });
+    store.connect();
 
     const node = document.createElement('div');
     store.measurement.observe({ id: 'a', node });
@@ -520,6 +547,7 @@ describe('GraphStore size observer integration', () => {
         } as CellRecord,
       ],
     });
+    store.connect();
 
     const node = document.createElement('div');
     store.measurement.observe({
@@ -560,6 +588,7 @@ describe('GraphStore size observer integration', () => {
         } as CellRecord,
       ],
     });
+    store.connect();
 
     const node = document.createElement('div');
     store.measurement.observe({ id: 'a', node });
@@ -574,6 +603,7 @@ describe('GraphStore size observer integration', () => {
 
   it('silently ignores resize when the targeted cell has been removed from the graph', () => {
     const store = new GraphStore<CellRecord, CellRecord>({});
+    store.connect();
     store.graph.addCell({
       id: 'ghost',
       type: 'element',

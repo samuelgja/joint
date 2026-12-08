@@ -72,6 +72,7 @@ const flushMicrotasks = () => new Promise<void>((resolve) => queueMicrotask(reso
 describe('cell layer membership', () => {
   it('accepts a controlled cell with an empty layer, as joint-core does', () => {
     const store = new GraphStore({});
+    store.connect();
     try {
       store.syncControlled([element('a', '')]);
 
@@ -84,6 +85,7 @@ describe('cell layer membership', () => {
   it('accepts any layer name on an external graph that ignores layers', () => {
     const graph = new dia.Graph({}, { cellNamespace: DEFAULT_CELL_NAMESPACE, ignoreLayers: true });
     const store = new GraphStore({ graph });
+    store.connect();
     try {
       store.syncControlled([element('a', 'nowhere')]);
 
@@ -103,7 +105,7 @@ describe('graph listeners during a React-origin layers apply', () => {
     const onIncrementalCellsChange = jest.fn((change: { readonly added: ReadonlyMap<unknown, unknown> }) => {
       addedIds.push(...change.added.keys());
     });
-    store.setOnIncrementalCellsChange(onIncrementalCellsChange);
+    store.connect({ current: { onIncrementalCellsChange } });
     const addCellOnce = () => {
       store.graph.off('layer:add', addCellOnce);
       store.graph.addCell(element('from-listener'));
@@ -125,6 +127,7 @@ describe('graph listeners during a React-origin layers apply', () => {
 
   it('stops a superseded declaration and closes its batch', () => {
     const store = new GraphStore({});
+    store.connect();
     const replaceDeclaration = () => {
       store.graph.off('layer:add', replaceDeclaration);
       store.applyLayers([{ id: 'b' }]);

@@ -12,18 +12,26 @@ import { ELEMENT_MODEL_TYPE, ElementModel } from '../mvc/element-model';
 import { LINK_MODEL_TYPE, LinkModel } from '../mvc/link-model';
 import { isElementType, isLinkType } from '../utils/cell-type';
 import { clearConnectedLinkViews } from './clear-view';
-import { LAYOUT_UPDATE_EVENT } from './graph-changes';
 import { createAtom, type Atom } from './state-container';
 import type { IncrementalChange } from '../state/incremental.types';
 import type { Feature } from '../types/feature.types';
 import {
+  LAYOUT_UPDATE_EVENT,
+  REACT_ORIGIN,
   graphProjection,
   type GraphProjection,
   type OnIncrementalCellsChange,
 } from './graph-projection';
+import { simpleScheduler } from '../utils/scheduler';
 import { cellInputToModel } from '../utils/normalize-cell-input';
 import type { CellInput } from '../types/cell.types';
 import { warnDuplicatePapers } from '../utils/dev-warnings';
+
+/**
+ * The `initialCells` an external graph was seeded with by a store that has not
+ * connected yet. A store built after that connect seeds again.
+ */
+const seedByExternalGraph = new WeakMap<dia.Graph, unknown>();
 
 export const DEFAULT_CELL_NAMESPACE: Record<string, unknown> = {
   ...shapes,
@@ -78,14 +86,18 @@ export interface GraphStoreOptions<
 }
 
 /**
- * What a {@link GraphStore.syncControlled} call actually landed. A graph
- * listener can apply another layers declaration in the middle of it.
+ * What `<GraphProvider>` hands a connected {@link GraphStore}: the controlled
+ * arrays and the change handlers of its latest render.
  */
-export interface ControlledSyncResult {
-  /** `false` when the cells were skipped: the newer layers dropped one they name. */
-  readonly areCellsApplied: boolean;
-  /** Whether an outside layer change happened during the call, so the graph's layers may not be the declared ones. */
-  readonly hasOutsideLayerChange: boolean;
+export interface GraphStoreProps<
+  Element extends ElementJSONInit = ElementJSONInit,
+  Link extends LinkJSONInit = LinkJSONInit,
+> {
+  readonly cells?: ReadonlyArray<Element | Link>;
+  readonly layers?: readonly LayerRecord[];
+  readonly onCellsChange?: (cells: ReadonlyArray<Element | Link>) => void;
+  readonly onIncrementalCellsChange?: OnIncrementalCellsChange<Element, Link>;
+  readonly onLayersChange?: (layers: readonly LayerRecord[]) => void;
 }
 
 /**
@@ -103,7 +115,9 @@ export class GraphStore<
   public paperStores = new Map<string, PaperStore>();
   public features: Record<string, Feature> = {};
 
-  private onIncrementalCellsChange?: OnIncrementalCellsChange<Element, Link>;
+  /** The controlled arrays written last, so the same array is not written twice. */
+  private appliedCells: unknown;
+  private appliedLayers: unknown;
 
   constructor(public readonly config: GraphStoreOptions<Element, Link>) {
     const {
@@ -136,96 +150,153 @@ export class GraphStore<
       graphFeaturesVersion: 1,
     });
 
-    this.graphProjection = graphProjection<Element, Link>({
-      graph: this.graph,
-      onIncrementalCellsChange: (changes) => {
-        this.onIncrementalCellsChange?.(changes);
-      },
-    });
-    // Before the seed below, so the seed cells are tracked.
+    // Seeded before anything reads the graph, so the seed is the starting
+    // point, not a change. Layers before cells: a seed cell may name a
+    // layer declared here, and joint-core throws on a cell whose layer does
+    // not exist yet.
+    if (initialLayers && initialLayers.length > 0) {
+      assertLayerRecords(this.graph, initialLayers);
+      reconcileLayers(this.graph, initialLayers, REACT_ORIGIN);
+    }
+    // A store built again for the same mount (a StrictMode replay, a render
+    // React threw away) must not reset the user's graph a second time.
+    const isSeeded = graph !== undefined && seedByExternalGraph.get(graph) === initialCells;
+    const hasSeed = initialCells !== undefined && initialCells.length > 0;
+    if (hasSeed && !isSeeded) {
+      // Tagged: a store this one replaces on the same graph (a remount with a
+      // new `key`) is still connected, and must not take the seed for an
+      // outside change to revert.
+      this.graph.resetCells(
+        initialCells.map((cell) => cellInputToModel(cell, this.graph)),
+        REACT_ORIGIN
+      );
+      if (graph) seedByExternalGraph.set(graph, initialCells);
+    }
+    // What the provider seeds with is what it controls: applied already. An
+    // empty array seeds nothing, so the first sync still has to write it.
+    // Layers are only added here: the first sync still removes the undeclared.
+    if (hasSeed) this.appliedCells = initialCells;
+
+    this.graphProjection = graphProjection<Element, Link>({ graph: this.graph });
     this.measurement = createMeasurement({
       graph: this.graph,
       autoSizeOrigin,
       paperStores: this.paperStores,
     });
-
-    // Layers before cells: a seed cell may name a layer declared here, and
-    // joint-core throws on a cell whose layer does not exist yet.
-    if (initialLayers && initialLayers.length > 0) {
-      // Tagged so the layer listeners skip it; the projection is read once, here.
-      assertLayerRecords(this.graph, initialLayers);
-      reconcileLayers(this.graph, initialLayers, { isUpdateFromReact: true });
-      this.graphProjection.syncLayersFromGraph();
-    }
-
-    if (initialCells && initialCells.length > 0) {
-      // Replace existing graph state with the seed cells. The graph-changes
-      // listener handles `reset` synchronously and populates the cells
-      // container — no manual `syncFromGraph` needed.
-      const models = initialCells.map((cell) => cellInputToModel(cell, this.graph));
-      this.graph.resetCells(models);
-    } else if (this.graph.getCells().length > 0) {
-      // External graph already has cells — populate the cells container
-      // directly without calling resetCells(). resetCells() would destroy
-      // and recreate all paper element views, breaking external references
-      // (e.g. stencil drag's cloneView).
-      this.graphProjection.syncFromGraph();
-    }
   }
 
-  public setOnIncrementalCellsChange = (callback: OnIncrementalCellsChange<Element, Link>) => {
-    this.onIncrementalCellsChange = callback;
+  /**
+   * Starts following the graph: from now on its changes reach the records, the
+   * measuring and the handlers in `props`, after one catch-up with what
+   * changed while nothing listened. `<GraphProvider>` connects its store from
+   * a layout effect, so a store hidden by `<Suspense>` or `<Activity>` stops
+   * listening and catches up when it is shown again.
+   *
+   * A change of the graph is handed to the handler of the latest render. A
+   * controlled array without a handler wins over the change instead: it is
+   * written again, like the value of a controlled input.
+   * @param props - Holds the provider's latest props. Omitted by a store used
+   *   without a provider: nothing is controlled and nobody is told.
+   * @param props.current - The latest props, read whenever the graph changes.
+   * @returns Stops following the graph: removes everything `connect()` added.
+   */
+  public connect = (props?: { readonly current: GraphStoreProps<Element, Link> }): (() => void) => {
+    const latestProps = props ?? { current: {} };
+    // The mount is committed: a store built from now on is another mount.
+    seedByExternalGraph.delete(this.graph);
+    let isConnected = true;
+    // One identity per connection, so the scheduler dedupes a burst.
+    const revertLayers = () => {
+      // A queued revert must never write to an external graph after disconnect.
+      if (!isConnected) return;
+      this.syncControlled(latestProps.current.cells, latestProps.current.layers);
+    };
+    const disconnectProjection = this.graphProjection.connect({
+      onIncrementalCellsChange: (changes) => {
+        const { onIncrementalCellsChange, onCellsChange, cells, layers } = latestProps.current;
+        onIncrementalCellsChange?.(changes);
+        if (onCellsChange) {
+          onCellsChange(this.graphProjection.cells.getSnapshot());
+          return;
+        }
+        if (!cells) return;
+        this.appliedCells = undefined;
+        this.syncControlled(cells, layers);
+      },
+      onLayersChange: (nextLayers) => {
+        const { onLayersChange, layers } = latestProps.current;
+        // A parent that ignores the change gets its array written again with
+        // its next controlled sync.
+        this.appliedLayers = undefined;
+        if (onLayersChange) {
+          onLayersChange(nextLayers);
+          return;
+        }
+        // Deferred: the change may come from the middle of the caller's own
+        // graph edits, which a synchronous revert would pull apart.
+        if (layers) simpleScheduler(revertLayers);
+      },
+    });
+    const disconnectMeasurement = this.measurement.connect();
+    return () => {
+      isConnected = false;
+      disconnectMeasurement();
+      disconnectProjection();
+    };
   };
 
   /**
-   * Apply a controlled cells snapshot (called by GraphProvider when the
-   * parent-owned `cells` prop changes). Equivalent to `graphProjection.updateGraph`
-   * with the react-origin flag set.
-   * @param cells - new cells snapshot from the parent
+   * Writes a cells snapshot from an imperative setter into the graph.
+   * @param cells - the cells the graph should hold
    * @param metadata - extra options forwarded to the underlying `graph.syncCells` opt
    */
   public applyControlled = (
     cells: ReadonlyArray<Element | Link>,
     metadata?: Record<string, unknown>
   ) => {
-    this.graphProjection.updateGraph({ cells, flag: 'updateFromReact', metadata });
+    this.graphProjection.updateGraph({ cells, metadata });
   };
 
   /**
-   * Apply GraphProvider's controlled `cells` and `layers` in one commit. Layers
-   * are added before the cells (a cell may name a new layer) and pruned after
-   * them (a layer emptied by this sync is removed now, not next time). Its
-   * layer writes are not reported through `layers.subscribeToOutsideChanges`:
-   * they are the parent's own declaration.
-   * @param cells - controlled cells, or `undefined` to leave the cells untouched
-   * @param layers - controlled layers, or `undefined` to leave the layers untouched
-   * @returns What actually landed (see {@link ControlledSyncResult})
+   * Writes GraphProvider's controlled `cells` and `layers` into the graph, in
+   * one batch. An array is written only when its reference changed: the same
+   * array again, or the very snapshot the store reported, is skipped in O(1) —
+   * so `onCellsChange={setCells}` costs no write per drag frame, and showing a
+   * hidden provider again does not undo what the graph got meanwhile.
+   * @param cells - controlled cells, or `undefined` when the cells are uncontrolled
+   * @param layers - controlled layers, or `undefined` when the layers are uncontrolled
    */
   public syncControlled = (
-    cells: ReadonlyArray<Element | Link> | undefined,
+    cells?: ReadonlyArray<Element | Link>,
     layers?: readonly LayerRecord[]
-  ): ControlledSyncResult => {
-    const outsideChangesBefore = this.graphProjection.getOutsideLayerChangeCount();
-    const areCellsSkipped = this.graphProjection.updateGraph({
-      cells,
-      layers,
-      flag: 'updateFromReact',
-      isControlledSync: true,
-    });
-    return {
-      areCellsApplied: !areCellsSkipped,
-      hasOutsideLayerChange: this.graphProjection.getOutsideLayerChangeCount() !== outsideChangesBefore,
-    };
+  ) => {
+    const { graphProjection: projection } = this;
+    let nextCells = cells;
+    if (cells === this.appliedCells || cells === projection.cells.getSnapshot()) {
+      nextCells = undefined;
+    }
+    let nextLayers = layers;
+    if (layers === this.appliedLayers || layers === projection.layers.getSnapshot()) {
+      nextLayers = undefined;
+    }
+    if (nextCells || nextLayers) {
+      projection.updateGraph({ cells: nextCells, layers: nextLayers, isControlledSync: true });
+    }
+    // Uncontrolled cells are forgotten: the graph may drift, so the same array
+    // passed again later is written in full.
+    this.appliedCells = cells;
+    this.appliedLayers = layers;
   };
 
   /**
-   * Apply a layers snapshot from an imperative setter. Adds, reorders, updates,
-   * and removes now-empty layers.
+   * Writes a layers snapshot from an imperative setter into the graph. Adds,
+   * reorders, updates, and removes now-empty layers.
    * @param layers - declared layers in paint order, or an updater of the current ones
    */
   public applyLayers = (layers: ArrayUpdate<LayerRecord>) => {
-    const next = isUpdater(layers) ? layers(this.graphProjection.layers.getSnapshot()) : layers;
-    this.graphProjection.updateGraph({ layers: next, flag: 'updateFromReact' });
+    let nextLayers = layers;
+    if (isUpdater(nextLayers)) nextLayers = nextLayers(this.graphProjection.layers.getSnapshot());
+    this.graphProjection.updateGraph({ layers: nextLayers });
   };
 
   /**
@@ -271,6 +342,7 @@ export class GraphStore<
   // --- Public API ---
 
   public destroy = (isGraphExternal: boolean) => {
+    seedByExternalGraph.delete(this.graph);
     for (const feature of Object.values(this.features)) {
       feature.clean?.();
     }

@@ -3,9 +3,10 @@
 
 import { dia } from '@joint/core';
 import { useEffect, useRef } from 'react';
-import { renderHook, render, waitFor } from '@testing-library/react';
+import { act, renderHook, render, waitFor } from '@testing-library/react';
 import { GraphProvider, Paper } from '../../components';
 import { useCreatePortalPaper } from '../use-create-portal-paper';
+import { DEFAULT_CELL_NAMESPACE } from '../../store/graph-store';
 import { ELEMENT_MODEL_TYPE } from '../../mvc/element-model';
 import { LINK_MODEL_TYPE } from '../../mvc/link-model';
 import type { CellRecord, LinkRecord } from '../../types/cell.types';
@@ -305,6 +306,12 @@ const RENDER_LINK_CELLS: readonly CellRecord[] = [
   } as CellRecord,
 ];
 
+const PAPER_STYLE = { width: 100, height: 100 };
+const renderRect = () => <rect />;
+const renderLinkLabel = (data: { label?: string }) => (
+  <text data-testid="link-text">{data.label ?? 'link'}</text>
+);
+
 describe('Paper — renderLink integration (LinkItem render, line 161)', () => {
   it('renders link content inside the link portal', async () => {
     const renderLink = jest.fn((data: { label?: string }) => (
@@ -322,5 +329,41 @@ describe('Paper — renderLink integration (LinkItem render, line 161)', () => {
     await waitFor(() => {
       expect(renderLink).toHaveBeenCalled();
     });
+  });
+
+  it('renders the link again when its data changes in the graph', async () => {
+    const graph = new dia.Graph({}, { cellNamespace: DEFAULT_CELL_NAMESPACE });
+    const { queryByText } = render(
+      <GraphProvider graph={graph} initialCells={RENDER_LINK_CELLS}>
+        <Paper style={PAPER_STYLE} id="link-paper" renderElement={renderRect} renderLink={renderLinkLabel} />
+      </GraphProvider>
+    );
+    await waitFor(() => expect(queryByText('hello')).not.toBeNull());
+
+    act(() => {
+      graph.getCell('data-link').set('data', { label: 'from graph' });
+    });
+
+    await waitFor(() => expect(queryByText('from graph')).not.toBeNull());
+  });
+
+  it('renders the link again when the controlled cells change', async () => {
+    const nextCells = RENDER_LINK_CELLS.map((cell) =>
+      cell.id === 'data-link' ? { ...cell, data: { label: 'from props' } } : cell
+    );
+    const { queryByText, rerender } = render(
+      <GraphProvider cells={RENDER_LINK_CELLS}>
+        <Paper style={PAPER_STYLE} id="link-paper" renderElement={renderRect} renderLink={renderLinkLabel} />
+      </GraphProvider>
+    );
+    await waitFor(() => expect(queryByText('hello')).not.toBeNull());
+
+    rerender(
+      <GraphProvider cells={nextCells}>
+        <Paper style={PAPER_STYLE} id="link-paper" renderElement={renderRect} renderLink={renderLinkLabel} />
+      </GraphProvider>
+    );
+
+    await waitFor(() => expect(queryByText('from props')).not.toBeNull());
   });
 });

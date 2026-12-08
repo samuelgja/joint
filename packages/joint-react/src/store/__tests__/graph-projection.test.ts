@@ -13,6 +13,7 @@ function createGraph(): dia.Graph {
 function setup() {
   const graph = createGraph();
   const view = graphProjection({ graph });
+  view.connect();
   return { graph, view };
 }
 
@@ -434,6 +435,7 @@ describe('graphProjection — controlled-mode updateGraph round-trip', () => {
   it('all cells persist after position change and updateGraph round-trip', async () => {
     const graph = createGraph();
     const view = graphProjection({ graph });
+    view.connect();
 
     const initialCells: readonly CellRecord[] = [
       {
@@ -455,7 +457,7 @@ describe('graphProjection — controlled-mode updateGraph round-trip', () => {
         target: { id: 'b' },
       } as CellRecord,
     ];
-    view.updateGraph({ cells: initialCells, flag: 'updateFromReact' });
+    view.updateGraph({ cells: initialCells });
     await flush();
 
     expect(countElements(graph, view)).toBe(2);
@@ -466,7 +468,7 @@ describe('graphProjection — controlled-mode updateGraph round-trip', () => {
 
     // Read current container state (what notifyCellsChange would expose)
     const nextCells = view.cells.getSnapshot() as readonly CellRecord[];
-    view.updateGraph({ cells: nextCells, flag: 'updateFromReact' });
+    view.updateGraph({ cells: nextCells });
     await flush();
 
     expect(countElements(graph, view)).toBe(2);
@@ -653,6 +655,7 @@ describe('graphProjection — LAYOUT_UPDATE_EVENT path', () => {
   it('fresh layout update has correct values after updateGraph seeding', async () => {
     const graph = createGraph();
     const view = graphProjection({ graph });
+    view.connect();
 
     view.updateGraph({
       cells: [
@@ -663,8 +666,7 @@ describe('graphProjection — LAYOUT_UPDATE_EVENT path', () => {
           position: { x: 50, y: 60 },
           size: { width: 150, height: 80 },
         } as CellRecord,
-      ],
-      flag: 'updateFromReact',
+      ] ,
     });
     await flush();
 
@@ -766,7 +768,7 @@ describe('graphProjection — syncFromGraph and partial updateGraph', () => {
     addElement(graph, 'a');
     addElement(graph, 'b', 50, 0);
     const view = graphProjection({ graph });
-    view.syncFromGraph();
+    view.connect();
     expect(view.cells.has('a')).toBe(true);
     expect(view.cells.has('b')).toBe(true);
     expect(view.cells.getSnapshot()).toHaveLength(2);
@@ -784,8 +786,8 @@ describe('graphProjection — syncFromGraph and partial updateGraph', () => {
       },
     ]);
     const view = graphProjection({ graph });
-    view.syncFromGraph();
-    view.updateGraph({ flag: 'updateFromReact' });
+    view.connect();
+    view.updateGraph({});
 
     expect(view.cells.get('e1')).toBeDefined();
     view.destroy();
@@ -803,7 +805,7 @@ describe('graphProjection — syncFromGraph and partial updateGraph', () => {
         size: { width: 10, height: 10 },
       } as CellRecord,
     ];
-    view.updateGraph({ cells: nextCells, flag: 'updateFromReact' });
+    view.updateGraph({ cells: nextCells });
     expect(view.cells.has('b')).toBe(true);
     expect(view.cells.has('a')).toBe(false);
     view.destroy();
@@ -816,6 +818,7 @@ describe('graphProjection — custom cell types', () => {
     const namespace = { ...DEFAULT_CELL_NAMESPACE, custom: { Foo: CustomCell } };
     const graph = new dia.Graph({}, { cellNamespace: namespace });
     const view = graphProjection({ graph });
+    view.connect();
     graph.addCell({ id: 'custom-1', type: 'custom.Foo' } as unknown as dia.Cell.JSON);
     await flush();
     const record = view.cells.get('custom-1');

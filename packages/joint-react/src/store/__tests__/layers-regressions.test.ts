@@ -25,6 +25,7 @@ it('projects initial cells from named layers as well as the default layer', () =
     initialLayers: [{ id: 'notes' }],
     initialCells: [element('plain'), element('note', 'notes')],
   });
+  store.connect();
   try {
     expect(projectedIds(store)).toEqual(['note', 'plain']);
     expect(projectedIds(store)).toEqual(graphIds(store));
@@ -39,6 +40,7 @@ it('reconciles the projection against every layer after resetCells', () => {
     initialLayers: [{ id: 'notes' }],
     initialCells: [element('old')],
   });
+  store.connect();
   try {
     store.graph.resetCells([element('new-plain'), element('new-note', 'notes')]);
 
@@ -52,6 +54,7 @@ it('reconciles the projection against every layer after resetCells', () => {
 
 it('projects all replacement layers and cells after fromJSON', () => {
   const store = new GraphStore({ initialCells: [element('old')] });
+  store.connect();
   try {
     store.graph.fromJSON({
       layers: [{ id: 'cells' }, { id: 'notes' }],
@@ -73,6 +76,7 @@ it('rejects registered constructors that are not GraphLayer subclasses before an
     readonly label = 'not a layer';
   }
   const store = new GraphStore({ layerNamespace: { NotALayer } });
+  store.connect();
   const startBatch = jest.spyOn(store.graph, 'startBatch');
   try {
     expect(() =>
@@ -96,6 +100,7 @@ it('opens no React-origin batch when a registered GraphLayer constructor throws'
     }
   }
   const store = new GraphStore({ layerNamespace: { ThrowingLayer } });
+  store.connect();
   const startBatch = jest.spyOn(store.graph, 'startBatch');
   try {
     expect(() => store.applyLayers([{ id: 'bad', type: 'ThrowingLayer' }])).toThrow(
@@ -119,6 +124,7 @@ it('opens no React-origin batch when a registered GraphLayer constructor throws'
 
 it('derives isDefault from the graph even when an imperative layer stores that attribute', () => {
   const store = new GraphStore({});
+  store.connect();
   try {
     store.graph.addLayer({ id: 'notes', isDefault: true });
 
@@ -134,6 +140,7 @@ it('accepts registered ES subclasses and aliases of the base GraphLayer construc
   class ESLayer extends dia.GraphLayer {}
   const BaseLayer = dia.GraphLayer;
   const store = new GraphStore({ layerNamespace: { custom: { ESLayer, BaseLayer } } });
+  store.connect();
   try {
     store.applyLayers([
       { id: 'es', type: 'custom.ESLayer' },
@@ -154,6 +161,7 @@ it.each([42, {}, null, false])(
   'rejects a present non-string layer type %p before any write or batch',
   (type) => {
     const store = new GraphStore({});
+    store.connect();
     const startBatch = jest.spyOn(store.graph, 'startBatch');
     const before = store.graph.toJSON();
     try {
@@ -172,6 +180,7 @@ it.each([42, {}, null, false])(
 
 it('accepts omitted and explicitly undefined layer types as the default constructor', () => {
   const store = new GraphStore({});
+  store.connect();
   try {
     store.applyLayers([{ id: 'omitted' }, { id: 'undefined', type: undefined }]);
 

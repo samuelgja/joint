@@ -1,10 +1,20 @@
-import { type dia } from '@joint/core';
+import { mvc, type dia } from '@joint/core';
 import type { ElementJSONInit, LinkJSONInit, CellId } from '../types/cell.types';
-import { graphChanges, type UpdateGraphOptions } from './graph-changes';
-import { asReadonlyContainer, createContainer, type ContainerChangeSet } from './state-container';
+import { asReadonlyContainer, createContainer } from './state-container';
 import { mergeCellRecord, toCellRecord } from '../state/data-mapping/cell-record-merge';
+import { mapCellToAttributes } from '../state/data-mapping';
 import type { LayerRecord } from '../types/layer.types';
-import { readLayerRecords } from './layers';
+import {
+  assertLayerRecords,
+  assertLayersExist,
+  createMissingLayers,
+  readLayerRecords,
+  reconcileLayers,
+  removeEmptiedLayers,
+  removeEmptyLayers,
+} from './layers';
+import { simpleScheduler } from '../utils/scheduler';
+import { isRecord } from '../utils/is';
 
 const EMPTY_LAYERS: readonly LayerRecord[] = [];
 
@@ -26,26 +36,6 @@ interface LayersStore {
   readonly getLayer: (id: string) => LayerRecord | undefined;
   /** Subscribe to any layer change. */
   readonly subscribe: (listener: () => void) => () => void;
-  /**
-   * Subscribe to layer changes GraphProvider's controlled sync did not make:
-   * graph edits, the imperative layer setters, and pending layers pruned by an
-   * imperative cells update or a later retry. Fires after the
-   * {@link LayersStore.subscribe} listeners.
-   */
-  readonly subscribeToOutsideChanges: (listener: () => void) => () => void;
-}
-
-/**
- * Adds `listener` to `listeners`.
- * @param listeners - The listener set.
- * @param listener - The listener to add.
- * @returns A function removing it again.
- */
-function addListener(listeners: Set<() => void>, listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
 }
 
 /**
@@ -76,335 +66,509 @@ export type OnIncrementalCellsChange<Element extends ElementJSONInit, Link exten
   changes: IncrementalCellsChange<Element, Link>
 ) => void;
 
-/** Options for {@link graphProjection}. */
-interface GraphProjectionState<
+/** Custom graph event naming cells whose records must be re-read from the graph. */
+export const LAYOUT_UPDATE_EVENT = 'layout:update';
+
+/**
+ * Batch option flag (passed to `graph.startBatch(name, opt)`) marking a batch
+ * whose record commits are **deferred** and flushed once on close — how
+ * {@link useGraphTransaction} coalesces many edits into one React update.
+ *
+ * Deferral is opt-in per batch via this flag, NOT the batch name: plain batches
+ * (interactive drags, `auto-size`, layout) still commit live, so reactive
+ * readers and overlays follow the element in real time.
+ */
+export const DEFER_COMMIT_BATCH_OPTION = 'reactDeferCommit';
+
+/** Name of the batch a React-driven update runs in. */
+const REACT_UPDATE_BATCH = 'updateFromReact';
+/** Tags a graph write as React's own: the listener does not mirror or report it. */
+export const REACT_ORIGIN = { isUpdateFromReact: true };
+
+/**
+ * A React-driven update of the graph: cell records and layers, written in one
+ * batch. Each cell record is routed by its `type` (element, link, or raw
+ * attributes for anything else).
+ */
+export interface UpdateGraphOptions<
   Element extends ElementJSONInit = ElementJSONInit,
   Link extends LinkJSONInit = LinkJSONInit,
 > {
-  readonly graph: dia.Graph;
-  readonly onIncrementalCellsChange?: OnIncrementalCellsChange<Element, Link>;
+  /** Cell records to sync. If omitted, the graph's cells are left untouched. */
+  readonly cells?: ReadonlyArray<Element | Link>;
+  /** Layers to reconcile, in paint order. If omitted, the layers are left untouched. */
+  readonly layers?: readonly LayerRecord[];
+  /**
+   * Whether this is GraphProvider's controlled sync, whose layers are the
+   * parent's own declaration: they are not reported back to `onLayersChange`.
+   */
+  readonly isControlledSync?: boolean;
+  /** Extra options forwarded verbatim into the `graph.syncCells` event opt. */
+  readonly metadata?: Record<string, unknown>;
 }
 
-/* eslint-disable sonarjs/cognitive-complexity -- graph→container projection
-   keeps add/change/remove plus connected-link sweeps inline for one-pass perf. */
+/** What a connected {@link graphProjection} reports. */
+export interface GraphChangeHandlers<
+  Element extends ElementJSONInit = ElementJSONInit,
+  Link extends LinkJSONInit = LinkJSONInit,
+> {
+  /** The cells the graph added, changed and removed since the last report. */
+  readonly onIncrementalCellsChange?: OnIncrementalCellsChange<Element, Link>;
+  /** The layers after a change the controlled sync did not make. */
+  readonly onLayersChange?: (layers: readonly LayerRecord[]) => void;
+}
+
 /**
- * Project a JointJS graph into a reactive cells container, keeping the two in
- * sync. Subscribes to graph changes and mirrors add / change / remove events
- * (including connected-link sweeps) into the container, optionally emitting an
- * incremental change set after each commit.
- * @param options - graph to project plus optional change callback
- * @returns controller exposing the readonly cells container and sync/update/destroy methods
+ * Whether a graph event came from a React-driven update. Graph events pass
+ * their options last, at differing positions.
+ * @param eventOptions - The last argument of a graph event.
+ */
+function isReactOrigin(eventOptions: unknown): boolean {
+  return isRecord(eventOptions) && eventOptions.isUpdateFromReact === true;
+}
+
+/**
+ * Mirrors a JointJS graph into immutable React records: a cells container and
+ * an ordered layers list. The graph is the truth, so the two directions are
+ * short:
+ *
+ * - graph → records: a graph event only marks its cell dirty. The dirty cells
+ *   are re-read from the graph once per microtask (or at once for a `data`
+ *   edit and a reset), and what changed is reported to the handlers when no
+ *   batch is open. `connect()` starts by marking every cell dirty, which
+ *   catches up with whatever changed while nothing listened.
+ * - records → graph: `updateGraph()` writes cells and layers in one batch
+ *   tagged as React's own, and re-reads what it wrote. Tagged events are
+ *   ignored, so a React write is never reported back as a change.
+ * @param options - The graph to mirror.
+ * @param options.graph - The graph to mirror.
+ * @returns The records, `updateGraph()` and `connect()`.
  */
 export function graphProjection<
   Element extends ElementJSONInit = ElementJSONInit,
   Link extends LinkJSONInit = LinkJSONInit,
->(options: GraphProjectionState<Element, Link>) {
-  const { graph, onIncrementalCellsChange } = options;
+>(options: { readonly graph: dia.Graph }) {
+  const { graph } = options;
+  type CellRecord = Element | Link;
 
-  const cells = createContainer<Element | Link>();
-
+  const cells = createContainer<CellRecord>();
   let layersSnapshot: readonly LayerRecord[] = readLayerRecords(graph, EMPTY_LAYERS);
   const layerListeners = new Set<() => void>();
-  const outsideLayerListeners = new Set<() => void>();
-  let outsideLayerChangeCount = 0;
+
+  /** The handlers of the current connection; `undefined` while disconnected. */
+  let handlers: GraphChangeHandlers<Element, Link> | undefined;
+  let disconnect: (() => void) | undefined;
+  /** The layers the handlers already know: what they declared or were last told. */
+  let knownLayers = layersSnapshot;
+  /** Layers the last declaration dropped but that still hold cells; removed once they empty. */
+  let keptLayerIds = new Set<string>();
+
+  /** Cells whose record may be out of date. */
+  const dirtyIds = new Set<CellId>();
+  /** Open {@link DEFER_COMMIT_BATCH_OPTION} batches: while there is one, nothing is committed. */
+  let deferDepth = 0;
+
+  // Records staged for the next commit of the immutable snapshot. Disjoint: an
+  // id is in at most one of them.
+  const stagedAdded = new Map<CellId, CellRecord>();
+  const stagedChanged = new Map<CellId, CellRecord>();
+  const stagedRemoved = new Set<CellId>();
+
+  // What `onIncrementalCellsChange` is told next. Longer-lived than the staged
+  // set: the snapshot commits live inside a batch (so readers follow a drag),
+  // the report waits for the batch to close.
+  const added = new Map<CellId, CellRecord>();
+  const changed = new Map<CellId, CellRecord>();
+  const removed = new Set<CellId>();
 
   /**
-   * Re-read the layer list; notifies only when something actually changed.
-   * @param isOutsideChange - Whether GraphProvider's controlled sync did not
-   *   make the change, so its outside-change listeners hear about it too.
+   * Re-reads the layers from the graph and reports them when they changed.
+   * @param isControlledSync - Whether the parent declared them itself, so
+   *   there is nothing to tell it.
    */
-  function syncLayersFromGraph(isOutsideChange = false): void {
+  function syncLayers(isControlledSync = false): void {
     const next = readLayerRecords(graph, layersSnapshot);
-    if (next === layersSnapshot) return;
-    layersSnapshot = next;
-    for (const listener of layerListeners) listener();
-    if (!isOutsideChange) return;
-    outsideLayerChangeCount += 1;
-    for (const listener of outsideLayerListeners) listener();
+    if (next !== layersSnapshot) {
+      layersSnapshot = next;
+      for (const listener of layerListeners) listener();
+    }
+    if (isControlledSync) {
+      knownLayers = layersSnapshot;
+      return;
+    }
+    // Disconnected: stays unreported until `connect()`.
+    if (!handlers || layersSnapshot === knownLayers) return;
+    knownLayers = layersSnapshot;
+    handlers.onLayersChange?.(layersSnapshot);
   }
 
-  const layers: LayersStore = {
-    getSnapshot: () => layersSnapshot,
-    getLayer(id) {
-      let index = layerIndexBySnapshot.get(layersSnapshot);
-      if (!index) {
-        index = new Map();
-        for (const record of layersSnapshot) index.set(record.id, record);
-        layerIndexBySnapshot.set(layersSnapshot, index);
-      }
-      return index.get(id);
-    },
-    subscribe: (listener) => addListener(layerListeners, listener),
-    subscribeToOutsideChanges: (listener) => addListener(outsideLayerListeners, listener),
+  // One identity, so the scheduler dedupes a burst.
+  const removeEmptiedKeptLayers = () => {
+    // A queued removal must not write to an external graph after disconnect.
+    if (!handlers || graph.hasActiveBatch()) return;
+    if (removeEmptiedLayers(graph, keptLayerIds, REACT_ORIGIN)) syncLayers();
   };
 
-  // Pending container change set — accumulates across deferred commits (a
-  // transaction batch) and is flushed into the immutable snapshot by
-  // `cells.batchSet` whenever `deferCommit` is false. Buckets are kept disjoint
-  // (an id lives in exactly one) so `batchSet` never re-adds an existing cell.
-  const pendingAdded = new Map<CellId, Element | Link>();
-  const pendingChanged = new Map<CellId, Element | Link>();
-  const pendingRemoved = new Set<CellId>();
-
-  // Incremental change set for `onIncrementalCellsChange` — a SEPARATE lifecycle
-  // from the container set: the container commits live mid-batch (so reactive
-  // readers follow a drag), while the incremental callback accumulates until the
-  // batch boundary (`!isInsideBatch`) and fires once there.
-  const trackChanges = onIncrementalCellsChange !== undefined;
-  const added = trackChanges ? new Map<CellId, Element | Link>() : undefined;
-  const changed = trackChanges ? new Map<CellId, Element | Link>() : undefined;
-  const removed = trackChanges ? new Set<CellId>() : undefined;
-
-  /** Latest staged-or-committed record for `id` (pending wins over committed). */
-  function currentRecord(id: CellId): Element | Link | undefined {
-    return pendingChanged.get(id) ?? pendingAdded.get(id) ?? cells.get(id);
+  /**
+   * Stages the removal of the record of a cell the graph no longer holds.
+   * @param id - The cell id.
+   * @param shouldTrack - Whether the removal is part of the next report.
+   */
+  function dropRecord(id: CellId, shouldTrack: boolean): void {
+    stagedAdded.delete(id);
+    stagedChanged.delete(id);
+    if (cells.has(id)) stagedRemoved.add(id);
+    changed.delete(id);
+    // Added and removed before anyone was told: nothing to report.
+    if (!added.delete(id) && shouldTrack) removed.add(id);
   }
 
   /**
-   * Merge a graph cell into the pending container set, preserving sub-ref
-   * identity. Returns the merged record, or `undefined` when nothing observable
-   * changed (the merge returned the previous reference) so callers skip the
-   * incremental bookkeeping too — the same "unchanged → no notify" fast path the
-   * mutable container had.
+   * Re-reads one cell from the graph into the staged records.
+   * @param id - The cell id.
+   * @param shouldTrack - Whether the difference is part of the next report.
    */
-  function stageWrite(cell: dia.Cell, isAdd: boolean): Element | Link | undefined {
-    const { id } = cell;
-    const previous = currentRecord(id);
-    const merged = mergeCellRecord<Element, Link>(previous, toCellRecord<Element, Link>(cell));
-    if (merged === previous) return undefined;
-    pendingRemoved.delete(id);
-    if (isAdd || pendingAdded.has(id)) pendingAdded.set(id, merged);
-    else pendingChanged.set(id, merged);
-    return merged;
+  function mirrorCell(id: CellId, shouldTrack: boolean): void {
+    const cell = graph.getCell(id);
+    const previous = stagedChanged.get(id) ?? stagedAdded.get(id) ?? cells.get(id);
+    if (!cell) {
+      if (previous !== undefined) dropRecord(id, shouldTrack);
+      return;
+    }
+    // Back in the graph: a removal staged meanwhile is undone.
+    if (stagedRemoved.delete(id)) removed.delete(id);
+    // Every unchanged part is shared with the previous record.
+    const record = mergeCellRecord<Element, Link>(previous, toCellRecord<Element, Link>(cell));
+    if (record === previous) return;
+    if (cells.has(id)) {
+      stagedChanged.set(id, record);
+    } else {
+      stagedAdded.set(id, record);
+    }
+    // Still waiting to be reported as added: it stays an add, with the latest record.
+    if (added.has(id)) {
+      added.set(id, record);
+      return;
+    }
+    if (!shouldTrack) {
+      removed.delete(id);
+      if (changed.has(id)) changed.set(id, record);
+      return;
+    }
+    // Removed and added back before anyone was told: a change, not both.
+    if (previous === undefined && !removed.delete(id)) {
+      added.set(id, record);
+    } else {
+      changed.set(id, record);
+    }
   }
 
-  /** Drop a cell from the pending container set (marked removed only if committed). */
-  function stageRemove(id: CellId): void {
-    pendingAdded.delete(id);
-    pendingChanged.delete(id);
-    if (cells.has(id)) pendingRemoved.add(id);
+  /** Re-reads the dirty cells, commits the snapshot and reports what changed. */
+  const mirrorDirtyCells = () => {
+    // Scheduled before a disconnect: what is tracked is reported on reconnect.
+    if (!handlers) return;
+    for (const id of dirtyIds) mirrorCell(id, true);
+    dirtyIds.clear();
+    // A transaction batch commits once, when it closes.
+    if (deferDepth > 0) return;
+    commitStaged();
+    // The commit wakes readers, and one may have unmounted the provider: what
+    // is tracked is then reported on reconnect.
+    if (!handlers) return;
+    // The report waits for the batch to close; `batch:stop` mirrors again.
+    if (graph.hasActiveBatch()) return;
+    if (added.size > 0 || changed.size > 0 || removed.size > 0) {
+      handlers.onIncrementalCellsChange?.({ added, changed, removed });
+      added.clear();
+      changed.clear();
+      removed.clear();
+    }
+    // The cells of a kept layer may have left it. Deferred: mid-move, a cell
+    // is out of its old layer before it is in the new one.
+    if (keptLayerIds.size > 0) simpleScheduler(removeEmptiedKeptLayers);
+  };
+
+  /** Commits the staged records into the immutable snapshot. */
+  function commitStaged(): void {
+    if (stagedAdded.size === 0 && stagedChanged.size === 0 && stagedRemoved.size === 0) return;
+    cells.batchSet({ added: stagedAdded, changed: stagedChanged, removed: stagedRemoved });
+    stagedAdded.clear();
+    stagedChanged.clear();
+    stagedRemoved.clear();
   }
 
-  /** Flush the pending container set into the immutable snapshot, then clear it. */
-  function flushContainer(): void {
-    if (pendingAdded.size === 0 && pendingChanged.size === 0 && pendingRemoved.size === 0) return;
-    const changeSet: ContainerChangeSet<Element | Link> = {
-      added: pendingAdded,
-      changed: pendingChanged,
-      removed: pendingRemoved,
-    };
-    cells.batchSet(changeSet);
-    pendingAdded.clear();
-    pendingChanged.clear();
-    pendingRemoved.clear();
+  /** Marks every cell dirty: the ones the graph holds and the ones only the records hold. */
+  function markAllDirty(): void {
+    for (const cell of graph.getCells()) dirtyIds.add(cell.id);
+    for (const record of cells.getSnapshot()) {
+      if (record.id !== undefined) dirtyIds.add(record.id);
+    }
+    for (const id of stagedAdded.keys()) dirtyIds.add(id);
   }
-
-  const graphChangesController = graphChanges({
-    graph,
-    onLayersChange: () => syncLayersFromGraph(true),
-    onChanges: ({ changes, isInsideBatch, deferCommit, isReset }) => {
-      // Elements removed in this batch — swept once after the loop for link
-      // records they may have stranded.
-      let removedElementIds: Set<CellId> | undefined;
-
-      for (const [id, change] of changes) {
-        const { data, type } = change;
-        switch (type) {
-          case 'add':
-          case 'change': {
-            // An entry can outlive its cell: `layout:update` batches hold
-            // direct cell references, and a removal (or a remove + re-add of
-            // the same id) can land before the entry processes. Writing the
-            // entry's detached model would resurrect or overwrite the record
-            // with stale state, so always snapshot the graph's CURRENT model
-            // — and repair a lingering record when the cell is gone.
-            const cell = graph.getCell(id);
-            if (!cell) {
-              if (currentRecord(id) !== undefined) {
-                stageRemove(id);
-                if (trackChanges) removed!.add(id);
-              }
-              continue;
-            }
-            const isAdd = type === 'add';
-            stageWrite(cell, isAdd);
-            if (trackChanges) {
-              // Report every primary add/change in the incremental delta using
-              // the final staged record — NOT gated on whether this stageWrite
-              // observed a change. A cell may have been pre-staged by an earlier
-              // connected-links sweep in the same batch (e.g. move a node, then
-              // add a link to it), so its own add/change would merge to a no-op
-              // here yet must still appear in the delta. This matches the
-              // pre-immutable behaviour, which read the record back
-              // unconditionally after writing it.
-              const staged = currentRecord(id) as Element | Link;
-              if (isAdd) added!.set(id, staged);
-              else changed!.set(id, staged);
-            }
-            // Connected-links sweep is only needed on `change` (an element moved
-            // or resized — its links' routes need re-snapshotting). Swept links
-            // go to the container only, not the incremental callback — matching
-            // the previous behaviour.
-            if (!isAdd && cell.isElement()) {
-              for (const link of graph.getConnectedLinks(cell)) stageWrite(link, false);
-            }
-            break;
-          }
-          case 'remove': {
-            // Only a graph removal when the cell is actually gone — a paper
-            // view-unmount notification (no cell reference) can name a cell
-            // the paper merely unmounted, e.g. viewport culling. A cell with
-            // no record left (already removed) reports nothing — re-reporting
-            // ids in later deltas would feed consumers stale removals.
-            if (graph.getCell(id)) continue;
-            if (currentRecord(id) === undefined) continue;
-            stageRemove(id);
-            if (trackChanges) removed!.add(id);
-            if (data?.isElement()) {
-              removedElementIds ??= new Set();
-              removedElementIds.add(id);
-            }
-            break;
-          }
-        }
-      }
-
-      // Connected links normally arrive as their own `remove` entries, but a
-      // missed one must not strand a record — the element is already out of
-      // the graph adjacency, so `getConnectedLinks` cannot name its links.
-      // One pass per removal batch over the committed snapshot + pending
-      // stages; links the graph still holds are kept.
-      if (removedElementIds !== undefined) {
-        const elementIds = removedElementIds;
-        const referencesRemoved = (end: LinkJSONInit['source']): boolean =>
-          typeof end === 'object' && end?.id !== undefined && elementIds.has(end.id);
-        const staleLinkIds: CellId[] = [];
-        const collectStaleLink = (item: Element | Link): void => {
-          const { id: linkId, source, target } = item as LinkJSONInit;
-          if (linkId === undefined) return;
-          // Cheap Set checks first — `getCell` only runs for real candidates.
-          if (!referencesRemoved(source) && !referencesRemoved(target)) return;
-          if (graph.getCell(linkId)) return;
-          staleLinkIds.push(linkId);
-        };
-        for (const item of cells.getSnapshot()) collectStaleLink(item);
-        for (const item of pendingAdded.values()) collectStaleLink(item);
-        for (const item of pendingChanged.values()) collectStaleLink(item);
-        for (const linkId of staleLinkIds) {
-          stageRemove(linkId);
-          if (trackChanges) removed!.add(linkId);
-        }
-      }
-
-      // A bulk `reset` sends only `add`s for the surviving cells and no per-cell
-      // `remove`s, so prune any committed cell the reset dropped — otherwise
-      // reactive readers (`useCells`) keep counting ghost cells the canvas
-      // (rendered from the graph) no longer shows. Same reconciliation the
-      // React-driven `updateGraph()` path does below, keyed off the reset's set.
-      if (isReset) {
-        const survivingIds = new Set<CellId>(changes.keys());
-        for (const item of cells.getSnapshot()) {
-          const staleId = item.id;
-          if (staleId !== undefined && !survivingIds.has(staleId)) {
-            stageRemove(staleId);
-            if (trackChanges) removed!.add(staleId);
-          }
-        }
-      }
-
-      // Two commit modes, decided by `deferCommit` (see graph-changes):
-      //
-      // - Plain batches (interactive drags, `auto-size`, layout) and lone edits
-      //   have `deferCommit === false` → flush NOW. Reactive readers and overlays
-      //   must follow the element live; deferring here would freeze them mid-drag
-      //   and only snap them into place on batch:stop.
-      //
-      // - Transaction batches (flagged via DEFER_COMMIT_BATCH_OPTION) have
-      //   `deferCommit === true` → keep accumulating in `pending*` and flush ONCE
-      //   when the transaction closes, so a burst of edits (sync or spread across
-      //   `await`s) becomes a single React update. `flushContainer` self-guards
-      //   when nothing is pending.
-      if (!deferCommit) flushContainer();
-
-      const hasTrackedChanges =
-        trackChanges &&
-        !isInsideBatch &&
-        (added!.size > 0 || changed!.size > 0 || removed!.size > 0);
-
-      if (hasTrackedChanges) {
-        onIncrementalCellsChange!({ added: added!, changed: changed!, removed: removed! });
-        added!.clear();
-        changed!.clear();
-        removed!.clear();
-      }
-
-      changes.clear();
-    },
-  });
 
   /**
-   * Populate the cells container from current graph state. Called after initial
-   * sync to seed state that was missed because graphChanges skips events with
-   * `isUpdateFromReact`.
+   * Re-reads the cells an update just wrote, and drops the records of the
+   * cells it removed.
+   * @param writtenCells - The cells of the update.
    */
-  function syncFromGraph() {
-    for (const cell of graph.getCells()) stageWrite(cell, true);
-    flushContainer();
+  function mirrorWrittenCells(writtenCells: readonly CellRecord[]): void {
+    let writtenIdCount = 0;
+    for (const { id } of writtenCells) {
+      if (id === undefined) continue;
+      writtenIdCount += 1;
+      // A dirty cell was also changed from outside React: that part is reported.
+      mirrorCell(id, dirtyIds.has(id));
+    }
+    // A record is stale only when there are more records than written cells:
+    // only then pay for the O(n) scan. `getSize()` is O(1), so a controlled
+    // drag (nothing added or removed) skips it.
+    if (cells.getSize() + stagedAdded.size > writtenIdCount) {
+      for (const { id } of cells.getSnapshot()) {
+        if (id !== undefined && !graph.getCell(id)) mirrorCell(id, dirtyIds.has(id));
+      }
+      // Added inside a transaction that has not committed yet.
+      for (const id of stagedAdded.keys()) {
+        if (!graph.getCell(id)) mirrorCell(id, dirtyIds.has(id));
+      }
+    }
+    commitStaged();
   }
+
+  /** Whether an update is being written into the graph right now. */
+  let isWritingUpdate = false;
+  /** Updates asked for meanwhile, in order. */
+  const queuedUpdates: Array<UpdateGraphOptions<Element, Link>> = [];
+
+  /**
+   * Writes one update into the graph, in one tagged batch: layers are added,
+   * cells are synced, undeclared empty layers are removed.
+   * @param update - The cells and layers to write.
+   */
+  function writeUpdate(update: UpdateGraphOptions<Element, Link>): void {
+    const { cells: nextCells, layers: nextLayers, isControlledSync, metadata } = update;
+    // Metadata first, so the React-origin tag always wins.
+    const eventOptions = { ...metadata, ...REACT_ORIGIN };
+
+    // Everything that can be rejected is rejected before the batch opens: a
+    // throw inside it would leave the graph "inside a batch" for every later
+    // change. New layers are constructed here too, so a throwing layer
+    // constructor also fails before any write.
+    if (nextLayers) assertLayerRecords(graph, nextLayers);
+    if (nextCells) assertLayersExist(graph, nextCells, nextLayers);
+    const attributes = nextCells?.map((cell) => mapCellToAttributes(cell, graph));
+    if (attributes) assertCellTypesExist(graph, attributes);
+    let createdLayers: ReadonlyMap<string, dia.GraphLayer> | undefined;
+    if (nextLayers) createdLayers = createMissingLayers(graph, nextLayers, eventOptions);
+
+    let hasRemovedKeptLayer = false;
+    isWritingUpdate = true;
+    graph.startBatch(REACT_UPDATE_BATCH, eventOptions);
+    // Layers are added first: a cell may name a layer declared in this update.
+    if (nextLayers) reconcileLayers(graph, nextLayers, eventOptions, createdLayers);
+    if (attributes) graph.syncCells(attributes, { ...eventOptions, remove: true });
+    // Layers are removed last: joint-core refuses to remove a layer that
+    // still holds cells, and the cells sync may just have emptied one.
+    if (nextLayers) {
+      keptLayerIds = removeEmptyLayers(graph, nextLayers, eventOptions);
+    } else if (nextCells && keptLayerIds.size > 0) {
+      hasRemovedKeptLayer = removeEmptiedLayers(graph, keptLayerIds, eventOptions);
+    }
+    graph.stopBatch(REACT_UPDATE_BATCH, eventOptions);
+    isWritingUpdate = false;
+
+    // The tagged events were ignored, so what was written is re-read here.
+    if (nextLayers || hasRemovedKeptLayer) syncLayers(isControlledSync);
+    if (nextCells) mirrorWrittenCells(nextCells);
+  }
+
+  /**
+   * Re-reads everything from the graph and reports what differs: on connect,
+   * and after a reset. Layers first: a cell may name a layer added meanwhile,
+   * and a controlled provider that writes its arrays again once the cells are
+   * reported must already know the layers changed.
+   */
+  const catchUp = () => {
+    if (!handlers) return;
+    syncLayers();
+    markAllDirty();
+    mirrorDirtyCells();
+  };
+
+  /**
+   * Marks the cell of a graph event dirty, unless React wrote it.
+   * @param cell - The cell added, removed or changed.
+   * @param eventOptions - The options of the event.
+   */
+  const onCellEvent = (cell: dia.Cell, eventOptions: unknown) => {
+    if (isReactOrigin(eventOptions)) return;
+    dirtyIds.add(cell.id);
+    // One identity, so a burst of events is mirrored once.
+    simpleScheduler(mirrorDirtyCells);
+  };
+
+  // The graph may already hold cells: an external graph, or the store's seed.
+  // They are the starting point, so nothing of them is reported.
+  markAllDirty();
+  for (const id of dirtyIds) mirrorCell(id, false);
+  dirtyIds.clear();
+  commitStaged();
 
   return {
     cells: asReadonlyContainer(cells),
-    layers,
-    syncFromGraph,
-    syncLayersFromGraph,
-    /** How many outside layer changes were reported so far; compare two reads to detect one. */
-    getOutsideLayerChangeCount: () => outsideLayerChangeCount,
-    /**
-     * Apply a React-origin update to the graph and mirror it into the containers.
-     * @param update - the cells and layers to apply
-     * @returns `true` when the cells were skipped (see `UpdateGraphResult.areCellsSkipped`)
-     */
-    updateGraph(update: UpdateGraphOptions<Element, Link>): boolean {
-      const { cellIds, hasRemovedPendingLayer, areCellsSkipped } =
-        graphChangesController.updateGraph(update);
-      // Tagged layer writes are not echoed by graphChanges, so read them here.
-      if (update.flag === 'updateFromReact' && (update.layers || hasRemovedPendingLayer)) {
-        syncLayersFromGraph(!update.isControlledSync);
-      }
-      if (update.flag !== 'updateFromReact') return areCellsSkipped;
-      // Skipped cells were never written, so the container keeps its state.
-      if (!update.cells || areCellsSkipped) return areCellsSkipped;
-
-      // React-origin graph events are ignored by graphChanges (isUpdateFromReact),
-      // so sync the container directly from the just-synced cells.
-      for (const id of cellIds) {
-        const cell = graph.getCell(id);
-        if (!cell) continue;
-        stageWrite(cell, !cells.has(id) && !pendingAdded.has(id));
-      }
-
-      // Fast path: if the post-add container would already match the user's cell
-      // count, no committed cell is stale — skip the prune scan and the `userIds`
-      // Set allocation. `getSize()` is O(1) and never materialises the snapshot,
-      // so a controlled drag (no add/remove) does no O(n) work here.
-      // `pendingAdded.size` covers cells not yet committed.
-      if (cells.getSize() + pendingAdded.size > cellIds.length) {
-        const userIds = new Set<CellId>(cellIds);
-        for (const item of cells.getSnapshot()) {
-          const { id } = item;
-          if (id !== undefined && !userIds.has(id)) stageRemove(id);
+    layers: {
+      getSnapshot: () => layersSnapshot,
+      getLayer(id) {
+        let index = layerIndexBySnapshot.get(layersSnapshot);
+        if (!index) {
+          index = new Map();
+          for (const record of layersSnapshot) index.set(record.id, record);
+          layerIndexBySnapshot.set(layersSnapshot, index);
         }
-      }
+        return index.get(id);
+      },
+      subscribe(listener) {
+        layerListeners.add(listener);
+        return () => {
+          layerListeners.delete(listener);
+        };
+      },
+    } satisfies LayersStore,
 
-      flushContainer();
-      return false;
+    /**
+     * Wakes every reader of the records and layers. Readers hidden by an
+     * `<Activity>` subscribe again only after `connect()` caught up, so they
+     * missed that commit.
+     */
+    notifyReaders(): void {
+      cells.notify();
+      for (const listener of layerListeners) listener();
     },
+
+    /**
+     * Writes a React-driven update into the graph and mirrors it into the
+     * records. Nothing of it is reported to `onIncrementalCellsChange`; its
+     * layer changes are reported unless it is the controlled sync.
+     * @param update - The cells and layers to write.
+     */
+    updateGraph(update: UpdateGraphOptions<Element, Link>): void {
+      // A graph listener may ask for another update while this one is being
+      // written. It is written right after, so two updates never interleave.
+      if (isWritingUpdate) {
+        queuedUpdates.push(update);
+        return;
+      }
+      writeUpdate(update);
+      for (let queued = queuedUpdates.shift(); queued; queued = queuedUpdates.shift()) {
+        writeUpdate(queued);
+      }
+    },
+
+    /**
+     * Starts following the graph, after catching up with what changed while
+     * nothing listened.
+     * @param connectedHandlers - Told what changes, from the catch-up on.
+     * @returns Stops following the graph.
+     */
+    connect(connectedHandlers: GraphChangeHandlers<Element, Link> = {}): () => void {
+      handlers = connectedHandlers;
+      deferDepth = 0;
+      const listener = new mvc.Listener();
+
+      listener.listenTo(
+        graph,
+        'add remove',
+        (cell: dia.Cell, _collection: unknown, eventOptions: unknown) =>
+          onCellEvent(cell, eventOptions)
+      );
+      listener.listenTo(graph, 'change', (cell: dia.Cell, eventOptions: unknown) => {
+        onCellEvent(cell, eventOptions);
+        // A `data` edit is mirrored at once, so a controlled input bound to
+        // cell data updates in the same tick as the keystroke — otherwise its
+        // caret jumps to the end. Inside a batch it stays coalesced.
+        if (cell.hasChanged('data') && dirtyIds.size > 0 && !graph.hasActiveBatch()) {
+          mirrorDirtyCells();
+        }
+      });
+      listener.listenTo(graph, 'reset', (_collection: unknown, eventOptions: unknown) => {
+        // An update never resets, so a tagged reset is another store's seed.
+        // Deferred: when that store replaces this one (a remount with a new
+        // `key`), this one is disconnected before it runs.
+        if (isReactOrigin(eventOptions)) {
+          simpleScheduler(catchUp);
+          return;
+        }
+        // At once: callers expect the cells to be readable as soon as
+        // `graph.resetCells(...)` returns. `fromJSON` resets layers too, and
+        // the cell `reset` is its only signal.
+        catchUp();
+      });
+      listener.listenTo(
+        graph,
+        'layer:add layer:remove layer:change layers:sort layer:default',
+        (...args: unknown[]) => {
+          if (!isReactOrigin(args.at(-1))) syncLayers();
+        }
+      );
+      // Names cells to re-read: a paper after it mounted views, or an app after
+      // it wrote to cells silently (a layout pipeline).
+      listener.listenTo(
+        graph,
+        LAYOUT_UPDATE_EVENT,
+        ({ changes }: { readonly changes: ReadonlyMap<CellId, unknown> }) => {
+          for (const id of changes.keys()) dirtyIds.add(id);
+          simpleScheduler(mirrorDirtyCells);
+        }
+      );
+      listener.listenTo(graph, 'batch:start', (batchOptions?: Record<string, unknown>) => {
+        if (batchOptions?.[DEFER_COMMIT_BATCH_OPTION]) deferDepth += 1;
+      });
+      listener.listenTo(graph, 'batch:stop', (batchOptions?: Record<string, unknown>) => {
+        if (batchOptions?.[DEFER_COMMIT_BATCH_OPTION] && deferDepth > 0) deferDepth -= 1;
+        // The last batch closed: commit and report what it changed.
+        if (!graph.hasActiveBatch()) simpleScheduler(mirrorDirtyCells);
+      });
+
+      catchUp();
+
+      disconnect = () => {
+        listener.stopListening();
+        // Changes not mirrored yet are dropped: the next connect catches up.
+        dirtyIds.clear();
+        handlers = undefined;
+        disconnect = undefined;
+      };
+      return disconnect;
+    },
+
+    /** Stops following the graph, if it is followed. */
     destroy() {
-      graphChangesController.destroy();
+      disconnect?.();
+      keptLayerIds.clear();
     },
   };
 }
-/* eslint-enable sonarjs/cognitive-complexity */
+
+/**
+ * Throws when the graph would have to construct a cell of a type its
+ * `cellNamespace` does not hold: joint-core would throw on it in the middle of
+ * the sync. A cell the graph already holds with that type is only updated.
+ * @param graph - The target graph.
+ * @param attributes - The cell attributes about to be synced.
+ */
+function assertCellTypesExist(graph: dia.Graph, attributes: readonly dia.Cell.JSONInit[]): void {
+  for (const cellAttributes of attributes) {
+    const { id, type } = cellAttributes;
+    let existingType: unknown;
+    if (id !== undefined) existingType = graph.getCell(id)?.get('type');
+    // As joint-core decides it: only the presence of `type` matters.
+    const isUpdate = !('type' in cellAttributes) || type === existingType;
+    if (existingType !== undefined && isUpdate) continue;
+    if (graph.getTypeConstructor(type)) continue;
+    throw new Error(
+      `GraphProvider: no cell constructor for type "${type}". Add it to \`cellNamespace\`.`
+    );
+  }
+}
 
 /**
  * Controller returned by {@link graphProjection}.

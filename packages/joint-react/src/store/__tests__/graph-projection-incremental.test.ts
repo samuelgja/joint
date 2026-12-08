@@ -4,6 +4,7 @@ import { graphProjection, type IncrementalCellsChange } from '../graph-projectio
 import { ELEMENT_MODEL_TYPE } from '../../mvc/element-model';
 import { LINK_MODEL_TYPE } from '../../mvc/link-model';
 import type { ElementRecord } from '../../types/cell.types';
+import { mapLinkToAttributes } from '../../state/data-mapping/link-mapper';
 
 function createGraph(): dia.Graph {
   return new dia.Graph({}, { cellNamespace: DEFAULT_CELL_NAMESPACE });
@@ -39,10 +40,8 @@ describe('graphProjection onIncrementalCellsChange', () => {
     const graph = createGraph();
     const allChanges: IncrementalCellsChange[] = [];
 
-    const view = graphProjection({
-      graph,
-      onIncrementalCellsChange: (c) => allChanges.push(cloneChanges(c)),
-    });
+    const view = graphProjection({ graph });
+    view.connect({ onIncrementalCellsChange: (c) => allChanges.push(cloneChanges(c)) });
 
     addElement(graph, 'el-1');
     await flush();
@@ -58,10 +57,8 @@ describe('graphProjection onIncrementalCellsChange', () => {
     const graph = createGraph();
     const allChanges: IncrementalCellsChange[] = [];
 
-    const view = graphProjection({
-      graph,
-      onIncrementalCellsChange: (c) => allChanges.push(cloneChanges(c)),
-    });
+    const view = graphProjection({ graph });
+    view.connect({ onIncrementalCellsChange: (c) => allChanges.push(cloneChanges(c)) });
 
     addElement(graph, 'el-1');
     await flush();
@@ -81,10 +78,8 @@ describe('graphProjection onIncrementalCellsChange', () => {
     const graph = createGraph();
     const allChanges: IncrementalCellsChange[] = [];
 
-    const view = graphProjection({
-      graph,
-      onIncrementalCellsChange: (c) => allChanges.push(cloneChanges(c)),
-    });
+    const view = graphProjection({ graph });
+    view.connect({ onIncrementalCellsChange: (c) => allChanges.push(cloneChanges(c)) });
 
     addElement(graph, 'el-1');
     await flush();
@@ -106,6 +101,7 @@ describe('graphProjection onIncrementalCellsChange', () => {
   it('does not throw when no onIncrementalCellsChange is provided', async () => {
     const graph = createGraph();
     const view = graphProjection({ graph });
+    view.connect();
 
     addElement(graph, 'el-1');
     await flush();
@@ -118,12 +114,10 @@ describe('graphProjection onIncrementalCellsChange', () => {
     const graph = createGraph();
     let containerValueDuringCallback: unknown;
 
-    const view = graphProjection({
-      graph,
-      onIncrementalCellsChange: () => {
+    const view = graphProjection({ graph });
+    view.connect({ onIncrementalCellsChange: () => {
         containerValueDuringCallback = view.cells.get('el-1');
-      },
-    });
+      } });
 
     addElement(graph, 'el-1');
     await flush();
@@ -137,6 +131,7 @@ describe('graphProjection onIncrementalCellsChange', () => {
   it('updates the cells container on position change', async () => {
     const graph = createGraph();
     const view = graphProjection({ graph });
+    view.connect();
 
     addElement(graph, 'el-1', 10, 20, 100, 50);
     await flush();
@@ -153,6 +148,7 @@ describe('graphProjection onIncrementalCellsChange', () => {
   it('updates the cells container on size change', async () => {
     const graph = createGraph();
     const view = graphProjection({ graph });
+    view.connect();
 
     addElement(graph, 'el-1', 10, 20, 100, 50);
     await flush();
@@ -169,6 +165,7 @@ describe('graphProjection onIncrementalCellsChange', () => {
   it('updates the cells container on attribute change (new reference)', async () => {
     const graph = createGraph();
     const view = graphProjection({ graph });
+    view.connect();
 
     addElement(graph, 'el-1', 10, 20, 100, 50);
     await flush();
@@ -185,10 +182,8 @@ describe('graphProjection onIncrementalCellsChange', () => {
   it('emits added entries for both elements and links in the unified summary', async () => {
     const graph = createGraph();
     const allChanges: IncrementalCellsChange[] = [];
-    const view = graphProjection({
-      graph,
-      onIncrementalCellsChange: (c) => allChanges.push(cloneChanges(c)),
-    });
+    const view = graphProjection({ graph });
+    view.connect({ onIncrementalCellsChange: (c) => allChanges.push(cloneChanges(c)) });
 
     addElement(graph, 'a');
     addElement(graph, 'b', 200, 0);
@@ -205,10 +200,8 @@ describe('graphProjection onIncrementalCellsChange', () => {
   it('element removal also removes connected links in the same incremental summary', async () => {
     const graph = createGraph();
     const allChanges: IncrementalCellsChange[] = [];
-    const view = graphProjection({
-      graph,
-      onIncrementalCellsChange: (c) => allChanges.push(cloneChanges(c)),
-    });
+    const view = graphProjection({ graph });
+    view.connect({ onIncrementalCellsChange: (c) => allChanges.push(cloneChanges(c)) });
 
     addElement(graph, 'a');
     addElement(graph, 'b', 200, 0);
@@ -222,6 +215,44 @@ describe('graphProjection onIncrementalCellsChange', () => {
     const last = allChanges.at(-1)!;
     expect(last.removed.has('a')).toBe(true);
     expect(last.removed.has('l1')).toBe(true);
+    view.destroy();
+  });
+});
+
+describe('graphProjection reconnect', () => {
+  it('reports nothing and keeps every record when nothing changed while disconnected', async () => {
+    const graph = createGraph();
+    const allChanges: IncrementalCellsChange[] = [];
+    const view = graphProjection({ graph });
+    const disconnect = view.connect({ onIncrementalCellsChange: (c) => allChanges.push(cloneChanges(c)) });
+
+    addElement(graph, 'el-1');
+    addElement(graph, 'el-2');
+    graph.addCell(
+      mapLinkToAttributes({
+        id: 'labeled',
+        type: LINK_MODEL_TYPE,
+        source: { id: 'el-1' },
+        target: { id: 'el-2' },
+        labelMap: { first: { text: 'first', position: 0.25 } },
+      })
+    );
+    addLink(graph, 'plain', 'el-1', 'el-2');
+    await flush();
+    // A later update merges the record over the committed one.
+    graph.getCell('plain').attr('line/stroke', 'red');
+    graph.getCell('labeled').attr('line/stroke', 'red');
+    await flush();
+
+    const recordsBefore = view.cells.getSnapshot();
+    disconnect();
+    allChanges.length = 0;
+
+    view.connect({ onIncrementalCellsChange: (c) => allChanges.push(cloneChanges(c)) });
+    await flush();
+
+    expect(allChanges).toEqual([]);
+    expect(view.cells.getSnapshot()).toBe(recordsBefore);
     view.destroy();
   });
 });

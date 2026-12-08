@@ -56,6 +56,8 @@ export interface ReadonlyContainer<Cell extends AnyCellRecord> {
 /** Mutable cell container, extends {@link ReadonlyContainer} with the batch writer. */
 export interface Container<Cell extends AnyCellRecord> extends ReadonlyContainer<Cell> {
   batchSet: (changeSet: ContainerChangeSet<Cell>) => void;
+  /** Wakes every subscriber, for the ones that subscribed after a commit. */
+  notify: () => void;
 }
 
 /**
@@ -180,6 +182,14 @@ export function createContainer<Cell extends AnyCellRecord>(): Container<Cell> {
         allListeners.delete(listener);
       };
     },
+    notify(): void {
+      // Once per listener: a reader of many ids subscribes the same listener to each.
+      const uniqueListeners = new Set(allListeners);
+      for (const listenersForId of listeners.values()) {
+        for (const listener of listenersForId) uniqueListeners.add(listener);
+      }
+      for (const listener of uniqueListeners) listener();
+    },
   };
 }
 
@@ -232,8 +242,7 @@ export function createAtom<T>(initialValue: T): Atom<T> {
    *
    * By default notifications are batched onto a microtask so cascading updates
    * coalesce into a single React render — and so a write that happens DURING
-   * render (e.g. a feature registering itself in `useCreateFeature`'s render
-   * path) does not synchronously setState another component. Pass `sync` to
+   * render does not synchronously setState another component. Pass `sync` to
    * notify synchronously — required when the update happens inside an
    * effect/commit and a `useSyncExternalStore` subscriber must observe it
    * deterministically (a deferred notify can be dropped across StrictMode's

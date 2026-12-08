@@ -2,7 +2,7 @@ import { useCallback } from 'react';
 import { useGraphStore } from './use-graph-store';
 import { useResetCells } from './use-cell-setters';
 import { isPromise } from '../utils/is';
-import { DEFER_COMMIT_BATCH_OPTION } from '../store/graph-changes';
+import { DEFER_COMMIT_BATCH_OPTION } from '../store/graph-projection';
 
 /** Default JointJS batch name used to group a transaction's edits. */
 const DEFAULT_BATCH_NAME = 'transaction';

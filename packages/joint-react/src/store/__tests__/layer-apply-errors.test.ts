@@ -23,6 +23,7 @@ it('writes nothing when a later valid constructor throws', () => {
     }
   }
   const store = new GraphStore({ layerNamespace: { ThrowingLayer } });
+  store.connect();
   const onLayers = jest.fn();
   const unsubscribe = store.graphProjection.layers.subscribe(onLayers);
   const startBatch = jest.spyOn(store.graph, 'startBatch');
@@ -49,7 +50,9 @@ it.each(['initial', 'update'] as const)(
   'round-trips explicit default-layer attributes applied by %s through graph JSON',
   (mode) => {
     const store = new GraphStore(mode === 'initial' ? { initialLayers: DEFAULT_ATTRIBUTES } : {});
+    store.connect();
     const restored = new GraphStore({});
+    restored.connect();
     try {
       if (mode === 'update') store.applyLayers(DEFAULT_ATTRIBUTES);
       const moveLayer = jest.spyOn(store.graph, 'moveLayer');
@@ -79,6 +82,7 @@ it.each(BARE_DECLARATIONS)(
   'leaves a bare default declaration in legacy serialization mode (%#)',
   ({ layers }) => {
     const store = new GraphStore({});
+    store.connect();
     const moveLayer = jest.spyOn(store.graph, 'moveLayer');
     const before = store.graph.toJSON();
     try {
@@ -94,6 +98,7 @@ it.each(BARE_DECLARATIONS)(
 
 it('does no full layer read or reorder during a cell-only update with a retained nonempty layer', () => {
   const store = new GraphStore({ initialLayers: [{ id: 'notes' }], initialCells: [element('notes')] });
+  store.connect();
   const warn = jest.spyOn(console, 'warn').mockImplementation(jest.fn());
   try {
     store.applyLayers([]);
@@ -119,6 +124,7 @@ it('does not prune an external graph from a queued callback after its store is d
     initialLayers: [{ id: 'notes' }],
     initialCells: [element('notes')],
   });
+  store.connect();
   const warn = jest.spyOn(console, 'warn').mockImplementation(jest.fn());
   try {
     store.applyLayers([]);
@@ -136,6 +142,7 @@ it('does not prune an external graph from a queued callback after its store is d
 
 it('retains a pending id re-added with cells, then prunes its replacement once empty', async () => {
   const store = new GraphStore({ initialLayers: [{ id: 'notes' }], initialCells: [element('notes')] });
+  store.connect();
   const warn = jest.spyOn(console, 'warn').mockImplementation(jest.fn());
   try {
     store.applyLayers([]);
@@ -159,6 +166,7 @@ it('retains a pending id re-added with cells, then prunes its replacement once e
 
 it('never prunes a pending layer that became the graph default before the retry', async () => {
   const store = new GraphStore({ initialLayers: [{ id: 'notes' }], initialCells: [element('notes')] });
+  store.connect();
   const warn = jest.spyOn(console, 'warn').mockImplementation(jest.fn());
   try {
     store.applyLayers([]);
@@ -174,13 +182,33 @@ it('never prunes a pending layer that became the graph default before the retry'
   }
 });
 
-it('waits for an open native batch, then prunes in one tagged bridge batch', async () => {
+it('never prunes a pending layer while disconnected, and prunes it after reconnecting', async () => {
   const store = new GraphStore({ initialLayers: [{ id: 'notes' }], initialCells: [element('notes')] });
+  const disconnect = store.connect();
   const warn = jest.spyOn(console, 'warn').mockImplementation(jest.fn());
   try {
     store.applyLayers([]);
-    const startBatch = jest.spyOn(store.graph, 'startBatch');
-    const stopBatch = jest.spyOn(store.graph, 'stopBatch');
+    // Empties the pending layer and schedules the retry, then the provider hides.
+    store.graph.getCell('node').layer('cells');
+    disconnect();
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    expect(store.graph.hasLayer('notes')).toBe(true);
+
+    store.connect();
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    expect(store.graph.hasLayer('notes')).toBe(false);
+  } finally {
+    warn.mockRestore();
+    store.destroy(false);
+  }
+});
+
+it('waits for an open native batch, then prunes with a tagged removal', async () => {
+  const store = new GraphStore({ initialLayers: [{ id: 'notes' }], initialCells: [element('notes')] });
+  store.connect();
+  const warn = jest.spyOn(console, 'warn').mockImplementation(jest.fn());
+  try {
+    store.applyLayers([]);
     const removeLayer = jest.spyOn(store.graph, 'removeLayer');
     store.graph.startBatch('native edit');
     store.graph.getCell('node').layer('cells');
@@ -193,8 +221,6 @@ it('waits for an open native batch, then prunes in one tagged bridge batch', asy
 
     expect(store.graph.hasLayer('notes')).toBe(false);
     expect(store.graphProjection.layers.getLayer('notes')).toBeUndefined();
-    expect(startBatch).toHaveBeenCalledWith('updateFromReact', { isUpdateFromReact: true });
-    expect(stopBatch).toHaveBeenCalledWith('updateFromReact', { isUpdateFromReact: true });
     expect(removeLayer).toHaveBeenCalledWith('notes', { isUpdateFromReact: true });
     expect(store.graph.hasActiveBatch()).toBe(false);
   } finally {
@@ -204,7 +230,7 @@ it('waits for an open native batch, then prunes in one tagged bridge batch', asy
 });
 
 describe.each(['pending', 'immediate'] as const)('%s layer pruning', (phase) => {
-  it.each(['change default', 'replace declaration', 'destroy owner'] as const)(
+  it.each(['change default', 'replace declaration'] as const)(
     'rechecks removals when a removal listener synchronously performs %s',
     (reaction) => {
       const graph = new dia.Graph({}, { cellNamespace: DEFAULT_CELL_NAMESPACE });
@@ -217,16 +243,12 @@ describe.each(['pending', 'immediate'] as const)('%s layer pruning', (phase) => 
         initialLayers: [{ id: 'A' }, { id: 'B' }],
         initialCells: phase === 'pending' ? initialCells : [],
       });
+      store.connect();
       const warn = jest.spyOn(console, 'warn').mockImplementation(jest.fn());
-      let destroyed = false;
       const onRemove = (layer: dia.GraphLayer) => {
         if (layer.id !== 'A') return;
         if (reaction === 'change default') graph.setDefaultLayer('B');
-        else if (reaction === 'replace declaration') store.applyLayers([{ id: 'B' }]);
-        else {
-          store.destroy(true);
-          destroyed = true;
-        }
+        else store.applyLayers([{ id: 'B' }]);
       };
       try {
         if (phase === 'pending') store.applyLayers([]);
@@ -244,10 +266,10 @@ describe.each(['pending', 'immediate'] as const)('%s layer pruning', (phase) => 
         expect(graph.hasLayer('B')).toBe(true);
         expect(graph.hasActiveBatch()).toBe(false);
         if (reaction === 'change default') expect(graph.getDefaultLayer().id).toBe('B');
-        if (!destroyed) expect(store.graphProjection.layers.getLayer('B')).toBeDefined();
+        expect(store.graphProjection.layers.getLayer('B')).toBeDefined();
       } finally {
         graph.off('layer:remove', onRemove);
-        if (!destroyed) store.destroy(true);
+        store.destroy(true);
         graph.clear();
         warn.mockRestore();
       }
@@ -257,6 +279,7 @@ describe.each(['pending', 'immediate'] as const)('%s layer pruning', (phase) => 
 
 it('preserves an existing pending removal when a new declaration fails prevalidation', () => {
   const store = new GraphStore({ initialLayers: [{ id: 'notes' }], initialCells: [element('notes')] });
+  store.connect();
   const warn = jest.spyOn(console, 'warn').mockImplementation(jest.fn());
   try {
     store.applyLayers([]);
@@ -281,7 +304,7 @@ it('still reports outside layer changes after a controlled sync throws', () => {
   }
   const store = new GraphStore({ layerNamespace: { ThrowingLayer } });
   const onOutsideChange = jest.fn();
-  const unsubscribe = store.graphProjection.layers.subscribeToOutsideChanges(onOutsideChange);
+  store.connect({ current: { onLayersChange: onOutsideChange } });
   try {
     expect(() => store.syncControlled(undefined, [{ id: 'bad', type: 'ThrowingLayer' }])).toThrow(
       'controlled constructor failed'
@@ -294,7 +317,6 @@ it('still reports outside layer changes after a controlled sync throws', () => {
     store.applyLayer('graph-origin', { name: 'Imperative' });
     expect(onOutsideChange).toHaveBeenCalledTimes(2);
   } finally {
-    unsubscribe();
     store.destroy(false);
   }
 });

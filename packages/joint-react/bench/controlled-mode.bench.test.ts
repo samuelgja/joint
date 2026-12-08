@@ -3,8 +3,8 @@
  * Controlled-mode benchmark — measures the sync round-trip cost of `GraphStore`
  * wired as a fully controlled component: external state holds a unified `cells`
  * array, `onIncrementalCellsChange` fires on every graph mutation, and the
- * external holder pushes updated snapshots back via `graphProjection.updateGraph({
- * cells, flag: 'updateFromReact' })`.
+ * external holder pushes updated snapshots back via
+ * `graphProjection.updateGraph({ cells })`.
  *
  * This file was migrated from the pre-refactor `initialElements`/`initialLinks`
  * API (captured in `baseline-post-refactor.json`) to the unified cells API. The
@@ -71,10 +71,13 @@ function createControlledScenario(count: number): ControlledScenario {
     graph,
     initialCells: cells,
   });
-  // `onIncrementalCellsChange` is registered via the setter (the path
-  // `GraphProvider` uses), not the constructor — it is not a constructor option.
-  store.setOnIncrementalCellsChange(() => {
-    counter.count += 1;
+  // Connected with the handler, the way `GraphProvider` connects its store.
+  store.connect({
+    current: {
+      onIncrementalCellsChange: () => {
+        counter.count += 1;
+      },
+    },
   });
 
   return { graph, store, cells, counter };
@@ -153,7 +156,6 @@ describe('controlled-mode benchmark: round-trip via GraphStore + onIncrementalCe
       bench.add(`controlled/updateGraph/n=${size}`, () => {
         scenario.store.graphProjection.updateGraph({
           cells: useA ? snapshotA : snapshotB,
-          flag: 'updateFromReact',
         });
         useA = !useA;
       });

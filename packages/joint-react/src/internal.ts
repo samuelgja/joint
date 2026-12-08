@@ -5,26 +5,14 @@
 // Internal Hooks
 export { useGraphStore } from './hooks/use-graph-store';
 export { useInternalData } from './hooks/use-stores';
-export { useImperativeApi } from './hooks/use-imperative-api';
+export { useModel } from './hooks/use-model';
+export { useView } from './hooks/use-view';
 export { useCreatePortalPaper } from './hooks/use-create-portal-paper';
-export { useCreateFeature } from './hooks/use-create-features';
 export { useCombinedRef } from './hooks/use-combined-ref';
 export { usePaperStore, useResolvePaperId } from './hooks/use-paper';
 
 // Feature System
-export type {
-  FeatureTarget,
-  OnAddFeature,
-  OnUpdateFeature,
-  OnLoadFeature,
-  OnAddFeatureOptions,
-  OnUpdateFeatureOptions,
-  OnLoadFeatureOptions,
-  AddFeatureOptions,
-} from './hooks/use-create-features';
 export type { Feature } from './types/feature.types';
-export type { FeaturesContext as FeaturesContextType } from './context';
-export { FeaturesProvider } from './components';
 
 // Store Classes
 export { GraphStore, DEFAULT_CELL_NAMESPACE } from './store/graph-store';
@@ -40,7 +28,6 @@ export {
   PaperStoreContext,
   CellIdContext,
   PaperFeaturesContext,
-  GraphFeaturesContext,
 } from './context';
 
 // State Primitives
@@ -65,6 +52,7 @@ export type { ElementJSONInit, LinkJSONInit } from './types/cell.types';
 
 // Utility Functions
 export { assignOptions, pickValues, makeOptions } from './utils/object-utilities';
+export { areArraysShallowEqual } from './utils/selector-utils';
 export { resolvePaper, resolvePaperId, isPaperTarget } from './utils/resolve-paper-target';
 export { isRecord } from './utils/is';
 export { wheelGuard, SCROLLABLE_ATTRIBUTE } from './utils/wheel-guard';

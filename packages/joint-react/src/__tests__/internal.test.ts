@@ -4,16 +4,15 @@ describe('internal entrypoint', () => {
   it('re-exports core hooks and utilities', () => {
     expect(typeof internal.useGraphStore).toBe('function');
     expect(typeof internal.useInternalData).toBe('function');
-    expect(typeof internal.useImperativeApi).toBe('function');
     expect(typeof internal.useCreatePortalPaper).toBe('function');
-    expect(typeof internal.useCreateFeature).toBe('function');
+    expect(typeof internal.useView).toBe('function');
+    expect(typeof internal.useModel).toBe('function');
     expect(typeof internal.useCombinedRef).toBe('function');
     expect(typeof internal.usePaperStore).toBe('function');
     expect(typeof internal.useResolvePaperId).toBe('function');
   });
 
-  it('re-exports feature provider and store classes', () => {
-    expect(internal.FeaturesProvider).toBeDefined();
+  it('re-exports store classes', () => {
     expect(typeof internal.GraphStore).toBe('function');
     expect(typeof internal.PaperStore).toBe('function');
     expect(internal.DEFAULT_CELL_NAMESPACE).toBeDefined();
@@ -24,7 +23,6 @@ describe('internal entrypoint', () => {
     expect(internal.PaperStoreContext).toBeDefined();
     expect(internal.CellIdContext).toBeDefined();
     expect(internal.PaperFeaturesContext).toBeDefined();
-    expect(internal.GraphFeaturesContext).toBeDefined();
   });
 
   it('re-exports state primitives', () => {
@@ -47,6 +45,7 @@ describe('internal entrypoint', () => {
   it('re-exports utility functions', () => {
     expect(typeof internal.assignOptions).toBe('function');
     expect(typeof internal.pickValues).toBe('function');
+    expect(typeof internal.areArraysShallowEqual).toBe('function');
     expect(typeof internal.resolvePaper).toBe('function');
     expect(typeof internal.resolvePaperId).toBe('function');
   });
