@@ -1,0 +1,96 @@
+{
+  "name": "@joint/router-avoid-experimental",
+  "title": "JointJS Avoid Router (experimental engine)",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Avoid router module for JointJS, on an experimental routing engine written in Rust or on a zero-copy build of libavoid",
+  "sideEffects": false,
+  "main": "./dist/esm/index.mjs",
+  "module": "./dist/esm/index.mjs",
+  "types": "./dist/esm/index.d.mts",
+  "homepage": "https://jointjs.com",
+  "author": {
+    "name": "client IO",
+    "url": "https://client.io"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/clientIO/joint.git",
+    "directory": "packages/joint-router-avoid-experimental"
+  },
+  "bugs": {
+    "url": "https://github.com/clientIO/joint/issues"
+  },
+  "license": "MPL-2.0",
+  "installConfig": {
+    "hoistingLimits": "workspaces"
+  },
+  "scripts": {
+    "dist": "yarn build",
+    "build": "yarn clean && yarn build:wasm && yarn build:libavoid && yarn build:shared && yarn build:esm && yarn build:umd",
+    "clean": "rm -rf dist",
+    "build:wasm": "node scripts/build-wasm.mjs",
+    "build:libavoid": "node scripts/build-libavoid.mjs",
+    "build:shared": "node scripts/copy-shared.mjs",
+    "build:esm": "tsc --project tsconfig.esm.json && mkdir -p dist/esm/generated/wasm dist/esm/generated/libavoid && cp src/generated/wasm/* dist/esm/generated/wasm/ && cp src/generated/libavoid/* dist/esm/generated/libavoid/",
+    "build:umd": "rollup --config",
+    "test": "yarn test:engine && yarn test:service",
+    "test:engine": "cd engine && cargo test --locked",
+    "test:service": "yarn build && karma start karma.conf.js && TEST_ENGINE=libavoid karma start karma.conf.js",
+    "bench": "node bench/compare.mjs",
+    "lint": "eslint . && cd engine && cargo fmt --check && cargo clippy --locked --all-targets --all-features -- -D warnings",
+    "lint-fix": "eslint . --fix && cd engine && cargo fmt"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/esm/index.d.mts",
+      "import": "./dist/esm/index.mjs",
+      "default": "./dist/esm/index.mjs"
+    },
+    "./worker": {
+      "types": "./dist/esm/providers/Worker.d.mts",
+      "import": "./dist/esm/providers/Worker.mjs",
+      "default": "./dist/esm/providers/Worker.mjs"
+    },
+    "./engine.wasm": "./dist/esm/generated/wasm/engine_bg.wasm",
+    "./libavoid-engine.wasm": "./dist/esm/generated/libavoid/libavoid-engine.wasm"
+  },
+  "files": [
+    "dist",
+    "SECURITY.md",
+    "README.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "@joint/core": "workspace:~"
+  },
+  "devDependencies": {
+    "@joint/eslint-config": "workspace:*",
+    "@rollup/plugin-node-resolve": "^16.0.1",
+    "@rollup/plugin-terser": "^1.0.2",
+    "concurrently": "^9.2.0",
+    "eslint": "9.39.2",
+    "karma": "^6.4.2",
+    "karma-chrome-launcher": "^3.2.0",
+    "karma-coverage": "^2.2.1",
+    "karma-qunit": "^4.1.2",
+    "libavoid-js": "0.5.0",
+    "puppeteer": "25.16.0",
+    "qunit": "^2.24.1",
+    "rollup": "4.64.12",
+    "rollup-plugin-banner2": "^1.2.2",
+    "typescript": "^5.7.3"
+  },
+  "volta": {
+    "node": "22.14.0",
+    "npm": "11.2.0",
+    "yarn": "4.7.0"
+  },
+  "keywords": [
+    "jointjs",
+    "router",
+    "routing",
+    "avoid",
+    "wasm"
+  ]
+}

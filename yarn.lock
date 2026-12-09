@@ -5654,6 +5654,18 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@joint/demo-libavoid-compares@workspace:examples/libavoid-compares":
+  version: 0.0.0-use.local
+  resolution: "@joint/demo-libavoid-compares@workspace:examples/libavoid-compares"
+  dependencies:
+    "@joint/core": "workspace:~"
+    "@joint/router-avoid": "workspace:~"
+    "@joint/router-avoid-experimental": "workspace:~"
+    typescript: "npm:^5.7.3"
+    vite: "npm:^7.3.1"
+  languageName: unknown
+  linkType: soft
+
 "@joint/demo-libavoid@workspace:examples/libavoid":
   version: 0.0.0-use.local
   resolution: "@joint/demo-libavoid@workspace:examples/libavoid"
@@ -6130,6 +6142,29 @@ __metadata:
   peerDependencies:
     react: ">=18"
     react-dom: ">=18"
+  languageName: unknown
+  linkType: soft
+
+"@joint/router-avoid-experimental@workspace:packages/joint-router-avoid-experimental, @joint/router-avoid-experimental@workspace:~":
+  version: 0.0.0-use.local
+  resolution: "@joint/router-avoid-experimental@workspace:packages/joint-router-avoid-experimental"
+  dependencies:
+    "@joint/core": "workspace:~"
+    "@joint/eslint-config": "workspace:*"
+    "@rollup/plugin-node-resolve": "npm:^16.0.1"
+    "@rollup/plugin-terser": "npm:^1.0.2"
+    concurrently: "npm:^9.2.0"
+    eslint: "npm:9.39.2"
+    karma: "npm:^6.4.2"
+    karma-chrome-launcher: "npm:^3.2.0"
+    karma-coverage: "npm:^2.2.1"
+    karma-qunit: "npm:^4.1.2"
+    libavoid-js: "npm:0.5.0"
+    puppeteer: "npm:25.16.0"
+    qunit: "npm:^2.24.1"
+    rollup: "npm:4.64.12"
+    rollup-plugin-banner2: "npm:^1.2.2"
+    typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
 

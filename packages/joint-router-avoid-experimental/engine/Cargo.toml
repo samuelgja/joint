@@ -1,0 +1,43 @@
+[package]
+name = "joint-router-avoid-experimental"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Obstacle-avoiding orthogonal connector routing engine for JointJS"
+license = "MPL-2.0"
+repository = "https://github.com/clientIO/joint"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+# Routes connectors on a thread pool. Native targets only: WebAssembly
+# threads need `SharedArrayBuffer`, i.e. a cross-origin isolated page.
+parallel = ["dep:rayon"]
+# JavaScript bindings and generated TypeScript declarations.
+wasm = ["dep:wasm-bindgen"]
+
+[dependencies]
+rayon = { version = "1.12", optional = true }
+thiserror = "2"
+wasm-bindgen = { version = "=0.2.130", optional = true }
+
+[lints.rust]
+missing_docs = "deny"
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+perf = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

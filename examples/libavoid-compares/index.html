@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description"
+        content="Route one generated diagram with four JointJS link routing engines and compare their measured load, routing and drag times.">
+    <title>Link routing engines compared | JointJS</title>
+    <link rel="icon" href="data:,">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link
+        href="https://fonts.googleapis.com/css2?family=Host+Grotesk:wght@400;500&family=Atkinson+Hyperlegible+Mono:wght@400;500&display=swap"
+        rel="stylesheet">
+    <link rel="stylesheet" href="src/styles.css">
+</head>
+
+<body>
+    <div class="app" id="app">
+
+        <header class="bar">
+            <h1>Link routing engines</h1>
+            <p class="bar__summary" id="graph-summary">One diagram, four engines, measured in this browser.</p>
+            <div class="bar__actions">
+                <button type="button" class="btn btn--settings" id="toggle-settings" aria-expanded="false"
+                    aria-controls="controls">Settings</button>
+                <button type="button" class="btn" id="new-graph">New graph</button>
+                <button type="button" class="btn" id="run-all">Run all engines</button>
+                <button type="button" class="btn btn--primary" id="run-drag">Run drag test</button>
+            </div>
+        </header>
+
+        <form class="controls" id="controls" autocomplete="off">
+
+            <fieldset class="group">
+                <legend>Engine</legend>
+                <div class="choices">
+                    <label class="choice">
+                        <input type="radio" name="engine" value="jointjs">
+                        <span class="choice__text">
+                            <span class="choice__name">JointJS built-in</span>
+                            <span class="choice__detail">The routers of @joint/core, no extra package</span>
+                        </span>
+                    </label>
+                    <label class="choice">
+                        <input type="radio" name="engine" value="libavoid">
+                        <span class="choice__text">
+                            <span class="choice__name">libavoid</span>
+                            <span class="choice__detail">@joint/router-avoid with libavoid-js: C++ compiled to
+                                WebAssembly, driven through embind objects</span>
+                        </span>
+                    </label>
+                    <label class="choice">
+                        <input type="radio" name="engine" value="libavoidZeroCopy">
+                        <span class="choice__text">
+                            <span class="choice__name">libavoid zero-copy</span>
+                            <span class="choice__detail">@joint/router-avoid-experimental, engine "libavoid": the same
+                                C++ library in our own WebAssembly build, driven through number buffers</span>
+                        </span>
+                    </label>
+                    <label class="choice">
+                        <input type="radio" name="engine" value="rust" checked>
+                        <span class="choice__text">
+                            <span class="choice__name">Rust experimental</span>
+                            <span class="choice__detail">@joint/router-avoid-experimental: Rust compiled to
+                                WebAssembly</span>
+                        </span>
+                    </label>
+                </div>
+                <label class="check">
+                    <input type="checkbox" id="worker" name="worker">
+                    <span>Route in a Web Worker</span>
+                </label>
+                <p class="hint" id="worker-hint">Routes are computed off the main thread and arrive a moment later.</p>
+                <div class="field field--inline">
+                    <label for="debounce">Worker debounce, ms</label>
+                    <input class="input input--number" type="number" id="debounce" name="debounce" min="0" max="500"
+                        step="10" value="0" inputmode="numeric">
+                </div>
+                <p class="hint">How long the Worker waits to batch changes. The packages default to 100. With animated route changes, their debounce is used instead.</p>
+            </fieldset>
+
+            <fieldset class="group">
+                <legend>Graph</legend>
+                <div class="segments" role="radiogroup" aria-label="Graph layout">
+                    <label class="segment"><input type="radio" name="kind" value="grid"
+                            checked><span>Grid</span></label>
+                    <label class="segment"><input type="radio" name="kind"
+                            value="scattered"><span>Scattered</span></label>
+                    <label class="segment"><input type="radio" name="kind" value="layered"><span>Layered</span></label>
+                    <label class="segment"><input type="radio" name="kind" value="hubs"><span>Hubs</span></label>
+                </div>
+                <div class="field">
+                    <div class="field__head">
+                        <label for="nodes">Nodes</label>
+                        <input class="input input--number" type="number" id="nodes" name="nodes" min="10" max="300"
+                            step="1" value="40" inputmode="numeric">
+                    </div>
+                    <input class="range" type="range" id="nodes-range" min="10" max="300" step="5" value="40"
+                        aria-label="Nodes">
+                    <p class="hint" id="nodes-hint">From 10 to 300.</p>
+                </div>
+                <div class="field">
+                    <div class="field__head">
+                        <label for="links">Links per node</label>
+                        <output class="measured" id="links-output" for="links">1.75</output>
+                    </div>
+                    <input class="range" type="range" id="links" name="links" min="0.5" max="4" step="0.25"
+                        value="1.75">
+                </div>
+                <div class="field field--inline">
+                    <label for="seed">Seed</label>
+                    <input class="input input--number" type="number" id="seed" name="seed" min="1" max="9999" step="1"
+                        value="1" inputmode="numeric">
+                </div>
+                <p class="hint">The same seed gives every engine the same diagram.</p>
+            </fieldset>
+
+            <fieldset class="group">
+                <legend>Routing options</legend>
+                <p class="hint">Options the selected engine does not take are greyed out.</p>
+                <div class="field field--inline" data-knob="shapeBufferDistance">
+                    <label for="buffer">Shape buffer distance</label>
+                    <input class="input input--number" type="number" id="buffer" name="buffer" min="0" max="30"
+                        step="1" value="10" inputmode="numeric">
+                </div>
+                <div class="field field--inline" data-knob="idealNudgingDistance">
+                    <label for="nudging">Ideal nudging distance</label>
+                    <input class="input input--number" type="number" id="nudging" name="nudging" min="0" max="20"
+                        step="1" value="5" inputmode="numeric">
+                </div>
+                <div class="field field--inline" data-knob="segmentPenalty">
+                    <label for="penalty">Segment penalty</label>
+                    <input class="input input--number" type="number" id="penalty" name="penalty" min="0" max="200"
+                        step="5" value="10" inputmode="numeric">
+                </div>
+                <label class="check" data-knob="nudgeOrthogonalSegmentsConnectedToShapes">
+                    <input type="checkbox" id="nudge-shapes" name="nudge-shapes" checked>
+                    <span>Nudge segments connected to shapes</span>
+                </label>
+                <label class="check" data-knob="nudgeSharedPathsWithCommonEndPoint">
+                    <input type="checkbox" id="nudge-shared" name="nudge-shared" checked>
+                    <span>Nudge shared paths with a common end</span>
+                </label>
+                <label class="check" data-knob="nudgeOrthogonalTouchingColinearSegments">
+                    <input type="checkbox" id="nudge-touching" name="nudge-touching">
+                    <span>Nudge touching collinear segments</span>
+                </label>
+                <div class="field field--inline" data-knob="builtinRouter">
+                    <label for="router">Built-in router</label>
+                    <select class="input input--select" id="router" name="router">
+                        <option value="manhattan" selected>manhattan</option>
+                        <option value="rightAngle">rightAngle</option>
+                    </select>
+                </div>
+            </fieldset>
+
+            <fieldset class="group">
+                <legend>Transitions</legend>
+                <p class="hint">Experimental engines only. Changes are routed every debounce window, and links glide to their new routes.</p>
+                <label class="check" data-knob="transition">
+                    <input type="checkbox" id="transition" name="transition">
+                    <span>Animate route changes</span>
+                </label>
+                <div class="field field--inline" data-knob="transition">
+                    <label for="transition-debounce">Debounce, ms</label>
+                    <input class="input input--number" type="number" id="transition-debounce" name="transition-debounce"
+                        min="0" max="1000" step="10" value="100" inputmode="numeric">
+                </div>
+                <div class="field field--inline" data-knob="transition">
+                    <label for="transition-duration">Duration, ms</label>
+                    <input class="input input--number" type="number" id="transition-duration" name="transition-duration"
+                        min="0" max="2000" step="10" value="150" inputmode="numeric">
+                </div>
+                <div class="field field--inline" data-knob="transition">
+                    <label for="easing">Easing</label>
+                    <select class="input input--select" id="easing" name="easing">
+                        <option value="easeOut" selected>ease-out</option>
+                        <option value="easeInOut">ease-in-out</option>
+                        <option value="linear">linear</option>
+                    </select>
+                </div>
+            </fieldset>
+
+        </form>
+
+        <main class="stage">
+            <div class="stage__paper" id="paper" aria-label="The diagram, routed by the selected engine"></div>
+            <p class="stage__status" id="status" role="status">Starting</p>
+            <div class="stage__notice" id="notice" hidden>
+                <p id="notice-text"></p>
+                <button type="button" class="btn" id="notice-action">Run anyway</button>
+            </div>
+            <p class="stage__help">Drag a node to reroute its links. Drag the background to pan, pinch to zoom.</p>
+            <noscript>
+                <p class="stage__noscript">This demo routes diagrams in the browser and needs JavaScript.</p>
+            </noscript>
+        </main>
+
+        <aside class="readings" aria-labelledby="readings-title">
+            <h2 id="readings-title">This run</h2>
+            <p class="reading" id="headline-value" aria-describedby="headline-caption"><span
+                    class="skeleton skeleton--reading"></span></p>
+            <p class="reading-caption" id="headline-caption">First route: every link routed once.</p>
+
+            <h3>Start-up</h3>
+            <dl class="rows">
+                <div class="row">
+                    <dt>Engine load<span class="row__hint">Import, compile, start the Worker</span></dt>
+                    <dd id="m-load"></dd>
+                </div>
+                <div class="row">
+                    <dt>Page blocked<span class="row__hint">Of the first route, on the main thread</span></dt>
+                    <dd id="m-block"></dd>
+                </div>
+                <div class="row">
+                    <dt>Routes drawn<span class="row__hint">First route, render, and the frame showing it</span></dt>
+                    <dd id="m-drawn"></dd>
+                </div>
+                <div class="row">
+                    <dt>Fallback routes<span class="row__hint">Links the engine gave no route for</span></dt>
+                    <dd id="m-fallback"></dd>
+                </div>
+            </dl>
+
+            <h3>Dragging</h3>
+            <dl class="rows">
+                <div class="row">
+                    <dt>Reroute, median<span class="row__hint">One drag step until its routes are in</span></dt>
+                    <dd id="m-move-median"></dd>
+                </div>
+                <div class="row">
+                    <dt>Reroute, p95<span class="row__hint">The slow steps</span></dt>
+                    <dd id="m-move-p95"></dd>
+                </div>
+                <div class="row">
+                    <dt>Reroute and redraw<span class="row__hint">Median, links repainted</span></dt>
+                    <dd id="m-frame"></dd>
+                </div>
+                <div class="row">
+                    <dt>Page blocked per step<span class="row__hint">Median, on the main thread</span></dt>
+                    <dd id="m-move-block"></dd>
+                </div>
+                <div class="row">
+                    <dt>Links rerouted<span class="row__hint">Per step, on average</span></dt>
+                    <dd id="m-rerouted"></dd>
+                </div>
+            </dl>
+
+            <h3>Route quality</h3>
+            <dl class="rows">
+                <div class="row">
+                    <dt>Bends<span class="row__hint">Corners across all routes</span></dt>
+                    <dd id="m-bends"></dd>
+                </div>
+                <div class="row">
+                    <dt>Length<span class="row__hint">All routes added up, in px</span></dt>
+                    <dd id="m-length"></dd>
+                </div>
+                <div class="row">
+                    <dt>Crossings<span class="row__hint">One link over another</span></dt>
+                    <dd id="m-crossings"></dd>
+                </div>
+                <div class="row">
+                    <dt>Links through nodes<span class="row__hint">Routes that cut across a node</span></dt>
+                    <dd id="m-through"></dd>
+                </div>
+            </dl>
+        </aside>
+
+        <section class="ledger" aria-labelledby="ledger-title">
+            <div class="ledger__head">
+                <h2 id="ledger-title">Engines on this graph</h2>
+                <p class="ledger__note" id="ledger-note">Each engine you run on this graph adds a row. Changing the
+                    graph clears them.</p>
+                <button type="button" class="btn btn--small" id="clear-ledger">Clear rows</button>
+            </div>
+            <div class="ledger__scroll">
+                <table class="ledger__table">
+                    <thead>
+                        <tr>
+                            <th scope="col">Engine</th>
+                            <th scope="col" class="num">Load</th>
+                            <th scope="col" class="num">First route</th>
+                            <th scope="col" class="ledger__bar-head">Reroute, median</th>
+                            <th scope="col" class="num">Reroute, p95</th>
+                            <th scope="col" class="num">Bends</th>
+                            <th scope="col" class="num">Through nodes</th>
+                        </tr>
+                    </thead>
+                    <tbody id="ledger-rows"></tbody>
+                </table>
+            </div>
+            <p class="ledger__empty" id="ledger-empty">No engine is measured on this graph yet. Pick one on the left,
+                or run all four.</p>
+        </section>
+
+    </div>
+    <script type="module" src="src/index.ts"></script>
+</body>
+
+</html>
