@@ -82,6 +82,14 @@ interface DecodedRoute {
 }
 
 /**
+ * Milliseconds without a routing pass after which the routes the engine
+ * left to improve later are caught up on (see {@link EngineSession.hasChecksDue}).
+ * Long enough for the next move of a drag to come first, short enough for
+ * the routes to settle as soon as the pointer rests.
+ */
+export const checksDelay = 50;
+
+/**
  * One engine router and the bookkeeping that turns JointJS cell ids into
  * the integers the engine works with, and the engine's numbers back into
  * routes. Everything a provider needs, on whichever thread it runs and
@@ -238,6 +246,16 @@ export class EngineSession {
             if (this.connectorsByEngineId[route.connector.engineId] !== route.connector) continue;
             onRoute(route.connector.id, route.points, route.isValid);
         }
+    }
+
+    /**
+     * Whether another {@link route} call would improve routes although
+     * nothing changed: the engine left checking them for later.
+     *
+     * @returns `true` while such routes are left.
+     */
+    hasChecksDue(): boolean {
+        return this.router.hasChecksDue();
     }
 
     /**

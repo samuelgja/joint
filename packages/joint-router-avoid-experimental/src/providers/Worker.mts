@@ -8,7 +8,7 @@ import type { dia } from '@joint/core';
 import type { Connector, Shape } from '../generated/shared/providers/Provider.mjs';
 import type { WorkerProviderOptions } from '../generated/shared/providers/WorkerProvider.mjs';
 import { createEngineRouter, type EngineSelection } from '../engine/createEngineRouter.mjs';
-import { EngineSession, type EngineOptions } from '../engine/EngineSession.mjs';
+import { checksDelay, EngineSession, type EngineOptions } from '../engine/EngineSession.mjs';
 
 /**
  * What the `init` request carries: the options of the `WorkerProvider`, and
@@ -114,6 +114,8 @@ let isUpdateWindowFixed = false;
 const messageQueue: QueueableWorkerRequest[] = [];
 /** Timer of the pending {@link flushMessageQueue} call, if one is scheduled. */
 let flushTimer: ReturnType<typeof setTimeout> | undefined;
+/** Timer of the pending pass that improves the routes the engine left for later. */
+let checksTimer: ReturnType<typeof setTimeout> | undefined;
 
 /**
  * Posts a response back to the {@link WorkerProvider} that owns this Worker.
@@ -130,6 +132,10 @@ function processTransaction(): void {
         postResponse({ type: 'connectorChanged', connectorId, points, isValid });
     });
     postResponse({ type: 'processed' });
+    // The routes the engine left to improve are caught up on once no pass
+    // has run for a moment, so that the passes of a drag come first.
+    clearTimeout(checksTimer);
+    checksTimer = session.hasChecksDue() ? setTimeout(processTransaction, checksDelay) : undefined;
 }
 
 /**

@@ -225,6 +225,11 @@ export class LibavoidEngineRouter implements EngineRouter {
         return viewMemory(this.engine.router_output_buffer(this.router), outputLength);
     }
 
+    hasChecksDue(): boolean {
+        // libavoid routes everything a change affects in the transaction itself.
+        return false;
+    }
+
     free(): void {
         this.engine.router_free(this.router);
     }

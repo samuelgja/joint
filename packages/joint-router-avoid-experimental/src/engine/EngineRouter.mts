@@ -98,6 +98,15 @@ export interface EngineRouter {
      * @returns The routes to redraw, one after another, each as `id, valid (1 or 0), point count, x0, y0, x1, y1, ...`: those of the connectors that were set again, are attached to a shape that was, or got another route. Only good until the next call into the router.
      */
     processTransaction(): Float64Array;
+    /**
+     * Whether routes that are still valid are waiting to be checked for a
+     * better one. An engine may leave such checks for later so that a
+     * transaction stays short; the transactions that follow work them off,
+     * also when nothing changed in between.
+     *
+     * @returns `true` while another {@link EngineRouter.processTransaction} call has routes left to improve.
+     */
+    hasChecksDue(): boolean;
     /** Frees the router in the engine's memory, which is not garbage collected. The router must not be used afterwards. */
     free(): void;
 }

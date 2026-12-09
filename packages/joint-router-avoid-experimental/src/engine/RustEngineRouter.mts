@@ -55,6 +55,10 @@ export class RustEngineRouter implements EngineRouter {
         return viewEngineMemory(this.router.outputBuffer(), outputLength);
     }
 
+    hasChecksDue(): boolean {
+        return this.router.hasChecksDue();
+    }
+
     free(): void {
         this.router.free();
     }

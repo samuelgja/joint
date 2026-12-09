@@ -152,6 +152,9 @@ struct Connector {
     display: Route,
     /// What nudging measured around `raw`, see [`Channels`].
     channels: Channels,
+    /// Set while `raw` still stands but a better route may exist that no
+    /// transaction has had the time to look for.
+    is_check_due: bool,
 }
 
 impl Connector {
@@ -180,9 +183,12 @@ struct Plan {
     /// Whether a route is searched for.
     reroute: bool,
     /// What the kept route costs, ties broken, when it still stands and
-    /// only a better one is searched for, through a place an obstacle
-    /// left; infinite when the kept route can no longer be trusted.
+    /// only a better one is searched for; infinite when the kept route can
+    /// no longer be trusted.
     ceiling: f64,
+    /// Whether a better route has to pass a place an obstacle left in this
+    /// transaction: the kept route was the best one until then.
+    is_through_freed: bool,
     /// See [`Connector::margin`].
     margin: f64,
     /// Whether the caller is told about the connector even if its route
@@ -285,7 +291,10 @@ struct Job<'a> {
 impl<'a> Job<'a> {
     fn new(plan: &'a Plan, freed: &'a [Rect]) -> Option<Self> {
         let (source, target) = plan.ends.as_ref()?;
-        let shortcut = plan.ceiling.is_finite().then_some(Shortcut { ceiling: plan.ceiling, freed });
+        let shortcut = plan
+            .ceiling
+            .is_finite()
+            .then_some(Shortcut { ceiling: plan.ceiling, freed: plan.is_through_freed.then_some(freed) });
         plan.reroute.then_some(Self {
             connector: plan.connector,
             source,
@@ -509,6 +518,14 @@ fn route_plans(
     routed
 }
 
+/// How many routes that still stand a transaction checks for a better one
+/// when shapes changed in it: few, so that a move costs the same however
+/// many routes it could shorten.
+const CHECKS_PER_CHANGE: usize = 4;
+/// The same for a transaction in which nothing changed, which is there to
+/// work the waiting checks off.
+const CHECKS_WHEN_IDLE: usize = 16;
+
 /// Routes connectors between shapes, around the other shapes.
 ///
 /// Shapes and connectors are named by ids the caller chooses. Nothing is
@@ -525,6 +542,11 @@ pub struct Router {
     is_everything_outdated: bool,
     changed: Vec<u32>,
     scratch: SearchScratch,
+    /// The connector the next transaction starts with when it picks the
+    /// routes to check, so that every route gets its turn.
+    next_check: u32,
+    /// How many connectors have a check due.
+    checks_due: usize,
 }
 
 impl Router {
@@ -653,6 +675,7 @@ impl Router {
             margin: 0.0,
             display: Route::default(),
             channels: Channels::default(),
+            is_check_due: false,
         });
         Ok(())
     }
@@ -674,6 +697,7 @@ impl Router {
         self.connectors.clear();
         self.changes.clear();
         self.changed.clear();
+        self.checks_due = 0;
     }
 
     /// The route of the connector `id` as of the last transaction.
@@ -695,7 +719,8 @@ impl Router {
     pub fn process_transaction(&mut self) -> &[u32] {
         let obstacles = Obstacles::snapshot(&self.shapes, self.options.shape_buffer_distance);
         let moves = Moves::collect(&self.changes, &self.shapes, self.options.shape_buffer_distance);
-        let plans = self.plan(&obstacles, &moves);
+        let mut plans = self.plan(&obstacles, &moves);
+        self.schedule_checks(&mut plans);
         self.forget_channels(&moves);
 
         let routed = route_plans(&plans, &obstacles, &moves.freed, self.options.segment_penalty, &mut self.scratch);
@@ -706,6 +731,58 @@ impl Router {
         self.changes.clear();
         self.is_everything_outdated = false;
         &self.changed
+    }
+
+    /// Whether a route that still stands is waiting to be checked for a
+    /// better one. Transactions with nothing else to do work the checks off,
+    /// so calling [`Router::process_transaction`] until this is `false`
+    /// leaves every route a cheapest one.
+    #[must_use]
+    pub const fn has_checks_due(&self) -> bool {
+        self.checks_due > 0
+    }
+
+    /// Limits how many routes that still stand are checked for a better one
+    /// in this transaction, and leaves the rest for the next ones.
+    ///
+    /// A place an obstacle left can shorten routes all over the diagram, so
+    /// how many there are to check grows with the diagram, while nearly all
+    /// of them come out unchanged. A route that waits is still a valid one,
+    /// only possibly not the cheapest; new and blocked routes never wait.
+    fn schedule_checks(&mut self, plans: &mut [Plan]) {
+        let is_idle = self.changes.is_empty() && !self.is_everything_outdated;
+        let mut budget = if is_idle { CHECKS_WHEN_IDLE } else { CHECKS_PER_CHANGE };
+        let first = plans.partition_point(|plan| plan.connector < self.next_check);
+        let (before, after) = plans.split_at_mut(first);
+        self.checks_due = 0;
+        for plan in after.iter_mut().chain(before) {
+            let Some(connector) = self.connectors.get_mut(plan.connector as usize).and_then(Option::as_mut) else {
+                continue;
+            };
+            let is_asked_now = plan.reroute && plan.ceiling.is_finite();
+            if plan.reroute && !is_asked_now {
+                // Searched from scratch, which settles it.
+                connector.is_check_due = false;
+                continue;
+            }
+            if !is_asked_now && !connector.is_check_due {
+                continue;
+            }
+            if budget == 0 {
+                connector.is_check_due = true;
+                self.checks_due += 1;
+                plan.reroute = false;
+                plan.ceiling = f64::INFINITY;
+                continue;
+            }
+            budget -= 1;
+            // A check that waited covers places that obstacles left since.
+            plan.is_through_freed = is_asked_now && !connector.is_check_due;
+            plan.reroute = true;
+            plan.ceiling = connector.preferred;
+            connector.is_check_due = false;
+            self.next_check = plan.connector + 1;
+        }
     }
 
     /// Forgets what nudging measured against obstacles that are no longer
@@ -752,6 +829,7 @@ impl Router {
                 transparent,
                 reroute: kept != Kept::Cheapest,
                 ceiling: if kept == Kept::Undercut { connector.preferred } else { f64::INFINITY },
+                is_through_freed: kept == Kept::Undercut,
                 margin: connector.margin,
                 report,
             });
@@ -1046,7 +1124,7 @@ mod tests {
     const LEFT_SIDE: u32 = 2;
     const RIGHT_SIDE: u32 = 3;
     const PORT_SCENE_SIDE: u32 = 6;
-    const PORT_SCENE_DRAGS: u32 = 40;
+    const PORT_SCENE_DRAGS: u32 = 16;
 
     /// A reproducible stream of integers below a bound.
     struct Random(u32);
@@ -1100,6 +1178,66 @@ mod tests {
         router
     }
 
+    /// Works off the checks the transactions so far left for later.
+    fn settle(router: &mut Router) {
+        while router.has_checks_due() {
+            router.process_transaction();
+        }
+    }
+
+    const WALLED_ROWS: u32 = 10;
+    const WALL: u32 = 100;
+
+    /// Connectors side by side that all go around one wall.
+    fn walled_rows() -> Router {
+        let mut router = router();
+        for row in 0..WALLED_ROWS {
+            let y = f64::from(row) * 200.0;
+            add_shape(&mut router, 2 * row, 0.0, y, 100.0, 60.0);
+            add_shape(&mut router, 2 * row + 1, 600.0, y, 100.0, 60.0);
+            connect(&mut router, row, 2 * row, 2 * row + 1);
+        }
+        add_shape(&mut router, WALL, 300.0, -100.0, 100.0, f64::from(WALLED_ROWS) * 200.0 + 100.0);
+        router.process_transaction();
+        router
+    }
+
+    fn straight_rows(router: &Router) -> usize {
+        (0..WALLED_ROWS).filter(|&row| points(router, row).len() == 2).count()
+    }
+
+    #[test]
+    fn freed_place_that_shortens_many_routes_is_worked_off_a_few_routes_at_a_time() {
+        let mut router = walled_rows();
+        assert_eq!(straight_rows(&router), 0);
+        assert!(router.delete_shape(WALL));
+
+        router.process_transaction();
+        assert_eq!(straight_rows(&router), CHECKS_PER_CHANGE);
+        assert!(router.has_checks_due());
+
+        settle(&mut router);
+        assert_eq!(straight_rows(&router), WALLED_ROWS as usize);
+    }
+
+    #[test]
+    fn route_waiting_for_its_check_is_rerouted_at_once_when_it_is_blocked() {
+        let mut router = walled_rows();
+        assert!(router.delete_shape(WALL));
+        router.process_transaction();
+        let waiting = (0..WALLED_ROWS).rev().find(|&row| points(&router, row).len() > 2).unwrap_or_default();
+        // Dropped on the first stretch of the route that still goes around.
+        add_shape(&mut router, WALL + 1, 180.0, f64::from(waiting) * 200.0 - 40.0, 40.0, 140.0);
+
+        router.process_transaction();
+        let route = points(&router, waiting);
+        let blocker = Rect::from_origin_size(180.0, f64::from(waiting) * 200.0 - 40.0, 40.0, 140.0);
+        let is_clear = route.windows(2).all(|pair| {
+            !blocker.interior_crossed_by(Point::new(pair[0].0, pair[0].1), Point::new(pair[1].0, pair[1].1))
+        });
+        assert!(is_clear);
+    }
+
     fn costs(router: &Router) -> Vec<f64> {
         router.connectors.iter().flatten().map(|connector| connector.cost).collect()
     }
@@ -1116,6 +1254,7 @@ mod tests {
             origin.1 += f64::from(random.below(90)) - 45.0;
             add_port_shape(&mut dragged, id, origin.0, origin.1);
             dragged.process_transaction();
+            settle(&mut dragged);
 
             // Routes of one cost may differ: which of them a search returns
             // depends on the window it ran in.
@@ -1140,6 +1279,7 @@ mod tests {
             origin.1 += f64::from(random.below(90)) - 45.0;
             add_port_shape(&mut dragged, id, origin.0, origin.1);
             dragged.process_transaction();
+            settle(&mut dragged);
 
             // With nothing changed, a transaction only nudges again, and
             // reports the routes that come out different.

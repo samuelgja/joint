@@ -144,8 +144,10 @@ pub struct Shortcut<'a> {
     /// The [`Found::preferred`] of the kept route: only a route below it
     /// is better.
     pub ceiling: f64,
-    /// The rectangles that stopped being obstacles.
-    pub freed: &'a [Rect],
+    /// The rectangles that stopped being obstacles, when the kept route was
+    /// the best one until they did. `None` asks for a better route by any
+    /// way: obstacles also left before, and it is not known where.
+    pub freed: Option<&'a [Rect]>,
 }
 
 /// What the segment a state lies on still owes for the route to be
@@ -624,8 +626,9 @@ impl Search<'_> {
     /// A lower bound of the cost from `position` to a target pin by way of
     /// a place an obstacle left.
     fn way_through(&self, shortcut: &Shortcut<'_>, position: Point) -> f64 {
+        let Some(freed) = shortcut.freed else { return 0.0 };
         let mut least = f64::INFINITY;
-        for rect in shortcut.freed {
+        for rect in freed {
             for target in self.query.targets {
                 let (low_x, high_x) = ordered(position.x, target.x);
                 let (low_y, high_y) = ordered(position.y, target.y);
@@ -738,7 +741,9 @@ impl Search<'_> {
     /// Whether the stretch from `from` to `to` crosses a place an obstacle
     /// left, when the search is for a [`Shortcut`].
     fn crosses_freed(&self, from: Point, to: Point) -> bool {
-        self.query.shortcut.is_some_and(|shortcut| shortcut.freed.iter().any(|rect| rect.interior_crossed_by(from, to)))
+        self.query.shortcut.is_some_and(|shortcut| {
+            shortcut.freed.is_none_or(|freed| freed.iter().any(|rect| rect.interior_crossed_by(from, to)))
+        })
     }
 
     fn expand(&mut self, entry: Entry, node: Node, direction: Direction, support: Support, has_crossed: bool) {
@@ -978,7 +983,7 @@ mod tests {
 
     /// The query of `route`, asking only for a route better than `ceiling`
     /// that passes a place of `freed`.
-    fn shortcut(grid: &Grid, from: Point, to: Point, ceiling: f64, freed: &[Rect]) -> Option<Found> {
+    fn shortcut(grid: &Grid, from: Point, to: Point, ceiling: f64, freed: Option<&[Rect]>) -> Option<Found> {
         let terminals = |point: Point| -> Vec<Terminal> {
             let node = grid.node_at(point.x, point.y).unwrap_or(Node { column: 0, row: 0 });
             Direction::ALL.iter().map(|&direction| Terminal { node, direction, cost: 0.0, pin: 0 }).collect()
@@ -1006,7 +1011,7 @@ mod tests {
         let kept = route(&grid, from, to).map(|found| found.preferred).unwrap_or_default();
         let freed = [Rect { x0: 90.0, y0: 80.0, x1: 110.0, y1: 200.0 }];
 
-        assert_eq!(shortcut(&grid, from, to, kept, &freed), None);
+        assert_eq!(shortcut(&grid, from, to, kept, Some(&freed)), None);
     }
 
     #[test]
@@ -1016,7 +1021,7 @@ mod tests {
         let grid = grid(&[], &[from, to]);
         let dearer = 200.0 + 60.0 + 2.0 * PENALTY;
 
-        assert_eq!(shortcut(&grid, from, to, dearer, &freed).map(|found| found.cost), Some(200.0));
+        assert_eq!(shortcut(&grid, from, to, dearer, Some(&freed)).map(|found| found.cost), Some(200.0));
     }
 
     #[test]
@@ -1025,7 +1030,16 @@ mod tests {
         let freed = [Rect { x0: 500.0, y0: 500.0, x1: 520.0, y1: 520.0 }];
         let grid = grid(&[], &[from, to]);
 
-        assert_eq!(shortcut(&grid, from, to, 280.0, &freed), None);
+        assert_eq!(shortcut(&grid, from, to, 280.0, Some(&freed)), None);
+    }
+
+    #[test]
+    fn find_route_should_find_a_better_route_anywhere_when_no_freed_place_is_named() {
+        let (from, to) = (Point::new(0.0, 50.0), Point::new(200.0, 50.0));
+        let grid = grid(&[], &[from, to]);
+
+        assert_eq!(shortcut(&grid, from, to, 280.0, None).map(|found| found.cost), Some(200.0));
+        assert_eq!(shortcut(&grid, from, to, 200.0, None), None);
     }
 
     #[test]

@@ -230,6 +230,16 @@ impl JsRouter {
         self.output.len()
     }
 
+    /// Whether routes that still stand are waiting to be checked for a
+    /// better one, which the transactions that follow work off a few at a
+    /// time. Call `processTransaction()` again, when there is time, for as
+    /// long as this holds.
+    #[wasm_bindgen(js_name = hasChecksDue)]
+    #[must_use]
+    pub fn has_checks_due(&self) -> bool {
+        self.router.has_checks_due()
+    }
+
     /// Where in the module's memory the routes of the last transaction
     /// are, to be read through a `Float64Array` view of the length
     /// `processTransaction()` returned.

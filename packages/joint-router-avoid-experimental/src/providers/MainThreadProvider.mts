@@ -4,7 +4,7 @@ import type { Avoid as AvoidInstance } from 'libavoid-js';
 import type { Connector, Shape } from '../generated/shared/providers/Provider.mjs';
 import { Provider } from '../generated/shared/providers/Provider.mjs';
 import { createEngineRouter, type EngineSelection } from '../engine/createEngineRouter.mjs';
-import { EngineSession, type EngineOptions } from '../engine/EngineSession.mjs';
+import { checksDelay, EngineSession, type EngineOptions } from '../engine/EngineSession.mjs';
 
 /**
  * Options used to initialize a {@link MainThreadProvider}: the router's
@@ -45,6 +45,8 @@ export class MainThreadProvider extends Provider {
     protected updateWindow = 0;
     /** The pending routing pass of the open window. */
     protected windowTimer: ReturnType<typeof setTimeout> | undefined;
+    /** The pending pass that improves the routes the engine left for later. */
+    protected checksTimer: ReturnType<typeof setTimeout> | undefined;
 
     /**
      * Creates the engine router on the main thread, loading the selected
@@ -92,6 +94,21 @@ export class MainThreadProvider extends Provider {
     }
 
     /**
+     * Plans a pass for the routes the engine left to improve later, once
+     * no pass has run for {@link checksDelay}: during a drag the passes of
+     * the moves come first, and the rest is caught up on when it pauses.
+     */
+    protected scheduleChecks(): void {
+        clearTimeout(this.checksTimer);
+        this.checksTimer = undefined;
+        if (this.destroyed || !this.session.hasChecksDue()) return;
+        this.checksTimer = setTimeout(() => {
+            this.checksTimer = undefined;
+            if (!this.destroyed) this.processTransaction();
+        }, checksDelay);
+    }
+
+    /**
      * Runs a routing pass over the pending changes and announces its
      * routes. Every processing path must go through here.
      *
@@ -117,6 +134,7 @@ export class MainThreadProvider extends Provider {
             // `destroy()` was called from a listener during the pass.
             this.session.dispose();
         }
+        this.scheduleChecks();
         const deferred = this.deferredListenerError;
         if (deferred) {
             this.deferredListenerError = null;
@@ -237,6 +255,8 @@ export class MainThreadProvider extends Provider {
         this.destroyed = true;
         clearTimeout(this.windowTimer);
         this.windowTimer = undefined;
+        clearTimeout(this.checksTimer);
+        this.checksTimer = undefined;
         // Called from a listener during a pass, the routes of that pass are
         // still being announced - {@link processTransaction} frees the
         // router afterwards.

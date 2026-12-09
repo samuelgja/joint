@@ -244,7 +244,7 @@ How it grows with the diagram: routing a diagram of short links costs the same p
 Known limits:
 
 - WebAssembly runs single-threaded. The `parallel` feature (rayon) is for native builds.
-- Moving a shape on a large diagram checks the long links that a route through the place the shape left could shorten. Each check is a search, bounded as described above, and nearly all of them keep the route: about 40 checks per move at 600 shapes with links across the diagram, which is then most of the time of a move. Spreading those checks over the following transactions would bound the time of a move; it is not done, because routes would then settle a few moves late.
+- Moving a shape on a large diagram can shorten long links all over it, and each of those has to be checked with a search that nearly always keeps the route. A transaction in which shapes changed checks 4 of them and leaves the rest for the following transactions; 50 ms after the last routing pass the providers run passes of 16 checks until none is left. Until then a link far from the moved shape may be a valid route that is not the cheapest one. New links, links of the moved shape and blocked links never wait.
 - Nudging orders and places all routes in every transaction, and the grid is rebuilt in every transaction. Both grow with the diagram.
 - The visibility graph's bit sets take memory quadratic in the number of grid lines.
 - A connector that passes through a shape around one of its ends, or whose pin lies outside its shape's buffer, is searched without the obstacle-hugging limit, which is slower.
