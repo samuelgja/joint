@@ -21,9 +21,9 @@ use rayon::prelude::*;
 
 use crate::geometry::{Direction, EPSILON, Point, Rect, interval_gap, ordered};
 use crate::grid::{Grid, sort_lines};
-use crate::nudge::{NudgeOptions, Path, nudge, simplify};
+use crate::nudge::{Channels, NudgeOptions, Path, nudge, simplify};
 use crate::scene::{ConnectorEnd, Obstacles, Pin, ResolvedEnd, Shape};
-use crate::search::{Query, SearchScratch, Terminal, find_route};
+use crate::search::{Query, SearchScratch, Shortcut, Terminal, find_route};
 
 /// The largest shape or connector id. Ids index dense tables, so callers
 /// hand out small numbers and reuse them.
@@ -143,8 +143,15 @@ struct Connector {
     cost: f64,
     /// Ids of the shapes `raw` was allowed to pass through, ascending.
     transparent: Vec<u32>,
+    /// Cost of `raw` with the preferences that break ties added.
+    preferred: f64,
+    /// How far around the pins the search that found `raw` had to look,
+    /// which is where the next search for the connector starts.
+    margin: f64,
     /// The route as last reported.
     display: Route,
+    /// What nudging measured around `raw`, see [`Channels`].
+    channels: Channels,
 }
 
 impl Connector {
@@ -158,6 +165,8 @@ impl Connector {
 struct Routed {
     points: Vec<Point>,
     cost: f64,
+    preferred: f64,
+    margin: f64,
 }
 
 /// A connector as one transaction sees it.
@@ -168,11 +177,28 @@ struct Plan {
     ends: Option<(ResolvedEnd, ResolvedEnd)>,
     /// Positions of the obstacles the route may pass through, ascending.
     transparent: Vec<u32>,
-    /// Whether the kept route can no longer be trusted.
+    /// Whether a route is searched for.
     reroute: bool,
+    /// What the kept route costs, ties broken, when it still stands and
+    /// only a better one is searched for, through a place an obstacle
+    /// left; infinite when the kept route can no longer be trusted.
+    ceiling: f64,
+    /// See [`Connector::margin`].
+    margin: f64,
     /// Whether the caller is told about the connector even if its route
     /// comes out the same.
     report: bool,
+}
+
+/// What a transaction leaves of the route a connector has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kept {
+    /// It is still a cheapest route.
+    Cheapest,
+    /// It still stands, and a place an obstacle left may hold a better one.
+    Undercut,
+    /// It cannot be trusted: it is blocked, or there is none.
+    Outdated,
 }
 
 /// What the shapes changed in a transaction did to the obstacles.
@@ -237,7 +263,7 @@ impl Moves {
                     } else {
                         2.0
                     };
-                    s.manhattan(t) + 2.0 * aside + bends * bend_penalty < cost - EPSILON
+                    s.manhattan(t) + 2.0 * aside + bends * bend_penalty <= cost + EPSILON
                 })
             })
         })
@@ -251,12 +277,23 @@ struct Job<'a> {
     source: &'a ResolvedEnd,
     target: &'a ResolvedEnd,
     transparent: &'a [u32],
+    /// The question to settle when the kept route still stands.
+    shortcut: Option<Shortcut<'a>>,
+    margin: f64,
 }
 
 impl<'a> Job<'a> {
-    fn new(plan: &'a Plan) -> Option<Self> {
+    fn new(plan: &'a Plan, freed: &'a [Rect]) -> Option<Self> {
         let (source, target) = plan.ends.as_ref()?;
-        plan.reroute.then_some(Self { connector: plan.connector, source, target, transparent: &plan.transparent })
+        let shortcut = plan.ceiling.is_finite().then_some(Shortcut { ceiling: plan.ceiling, freed });
+        plan.reroute.then_some(Self {
+            connector: plan.connector,
+            source,
+            target,
+            transparent: &plan.transparent,
+            shortcut,
+            margin: plan.margin,
+        })
     }
 
     /// Finds the cheapest route on `grid`, which holds every obstacle but
@@ -269,14 +306,26 @@ impl<'a> Job<'a> {
         scratch: &mut SearchScratch,
     ) -> Option<Routed> {
         if let Some(point) = self.shared_pin() {
-            return Some(Routed { points: vec![point], cost: 0.0 });
+            return Some(Routed { points: vec![point], cost: 0.0, preferred: 0.0, margin: 0.0 });
         }
         let starts = self.terminals(grid, obstacles, self.source, true);
         let goals = self.terminals(grid, obstacles, self.target, false);
         let sources: Vec<Point> = self.source.pins.iter().map(|pin| pin.point).collect();
         let targets: Vec<Point> = self.target.pins.iter().map(|pin| pin.point).collect();
         let hug = self.is_held_by_its_shapes();
-        let query = Query { starts: &starts, goals: &goals, sources: &sources, targets: &targets, bend_penalty, hug };
+        // Held by its shapes, the route enters neither of them.
+        let ends = [self.source.buffered, self.target.buffered];
+        let query = Query {
+            starts: &starts,
+            goals: &goals,
+            sources: &sources,
+            targets: &targets,
+            bend_penalty,
+            hug,
+            avoid: if hug { &ends } else { &[] },
+            margin: self.margin,
+            shortcut: self.shortcut,
+        };
         let found = find_route(grid, &query, scratch)?;
 
         let mut points = Vec::with_capacity(found.nodes.len() + 2);
@@ -286,7 +335,7 @@ impl<'a> Job<'a> {
         }
         points.push(*targets.get(found.target_pin as usize)?);
         simplify(&mut points);
-        Some(Routed { points, cost: found.cost })
+        Some(Routed { points, cost: found.cost, preferred: found.preferred, margin: found.margin })
     }
 
     /// Whether every place the search may start from or end in lies on the
@@ -433,10 +482,11 @@ fn route_group(
 fn route_plans(
     plans: &[Plan],
     obstacles: &Obstacles,
+    freed: &[Rect],
     bend_penalty: f64,
     scratch: &mut SearchScratch,
 ) -> Vec<(u32, Routed)> {
-    let mut jobs: Vec<Job<'_>> = plans.iter().filter_map(Job::new).collect();
+    let mut jobs: Vec<Job<'_>> = plans.iter().filter_map(|plan| Job::new(plan, freed)).collect();
     if jobs.is_empty() {
         return Vec::new();
     }
@@ -599,7 +649,10 @@ impl Router {
             raw: Vec::new(),
             cost: 0.0,
             transparent: Vec::new(),
+            preferred: 0.0,
+            margin: 0.0,
             display: Route::default(),
+            channels: Channels::default(),
         });
         Ok(())
     }
@@ -643,8 +696,9 @@ impl Router {
         let obstacles = Obstacles::snapshot(&self.shapes, self.options.shape_buffer_distance);
         let moves = Moves::collect(&self.changes, &self.shapes, self.options.shape_buffer_distance);
         let plans = self.plan(&obstacles, &moves);
+        self.forget_channels(&moves);
 
-        let routed = route_plans(&plans, &obstacles, self.options.segment_penalty, &mut self.scratch);
+        let routed = route_plans(&plans, &obstacles, &moves.freed, self.options.segment_penalty, &mut self.scratch);
         self.keep_routes(&plans, &obstacles, routed);
         let displays = self.nudged(&plans, &obstacles);
         self.publish(&plans, displays);
@@ -652,6 +706,20 @@ impl Router {
         self.changes.clear();
         self.is_everything_outdated = false;
         &self.changed
+    }
+
+    /// Forgets what nudging measured against obstacles that are no longer
+    /// where they were.
+    fn forget_channels(&mut self, moves: &Moves) {
+        let is_everything_outdated = self.is_everything_outdated;
+        for connector in self.connectors.iter_mut().flatten() {
+            if is_everything_outdated {
+                connector.channels.clear();
+                continue;
+            }
+            let changed = moves.added.iter().map(|(_, rect)| rect).chain(&moves.freed);
+            changed.for_each(|rect| connector.channels.forget(*rect));
+        }
     }
 
     /// Resolves every connector against the obstacles and decides which
@@ -673,45 +741,65 @@ impl Router {
             let is_end_changed = self.changes.contains_key(&connector.source.shape)
                 || self.changes.contains_key(&connector.target.shape);
             let report = connector.is_report_due || self.is_everything_outdated || is_end_changed;
-            let reroute = report || self.is_outdated(connector, ends.as_ref(), &transparent, obstacles, moves);
-            plans.push(Plan { connector: id, ends, transparent, reroute, report });
+            let kept = if report {
+                Kept::Outdated
+            } else {
+                self.kept(connector, ends.as_ref(), &transparent, obstacles, moves)
+            };
+            plans.push(Plan {
+                connector: id,
+                ends,
+                transparent,
+                reroute: kept != Kept::Cheapest,
+                ceiling: if kept == Kept::Undercut { connector.preferred } else { f64::INFINITY },
+                margin: connector.margin,
+                report,
+            });
         }
         plans
     }
 
-    /// Whether the kept route of a connector, none of whose own shapes
-    /// changed, may no longer be the cheapest.
-    fn is_outdated(
+    /// What became of the kept route of a connector none of whose own
+    /// shapes changed.
+    fn kept(
         &self,
         connector: &Connector,
         ends: Option<&(ResolvedEnd, ResolvedEnd)>,
         transparent: &[u32],
         obstacles: &Obstacles,
         moves: &Moves,
-    ) -> bool {
+    ) -> Kept {
         let is_transparency_kept = transparent.len() == connector.transparent.len()
             && transparent
                 .iter()
                 .zip(&connector.transparent)
                 .all(|(position, shape)| obstacles.shape_ids.get(*position as usize) == Some(shape));
         if !is_transparency_kept {
-            return true;
+            return Kept::Outdated;
         }
         // Only space that opened up can give a route to a connector that
         // had none.
         if !connector.is_routed() {
-            return !moves.freed.is_empty();
+            return if moves.freed.is_empty() { Kept::Cheapest } else { Kept::Outdated };
         }
-        let Some((source, target)) = ends else { return true };
-        moves.blocks(connector) || moves.shortens(source, target, connector.cost, self.options.segment_penalty)
+        let Some((source, target)) = ends else { return Kept::Outdated };
+        if moves.blocks(connector) {
+            Kept::Outdated
+        } else if moves.shortens(source, target, connector.cost, self.options.segment_penalty) {
+            Kept::Undercut
+        } else {
+            Kept::Cheapest
+        }
     }
 
     /// Stores the outcome of the searches.
     fn keep_routes(&mut self, plans: &[Plan], obstacles: &Obstacles, routed: Vec<(u32, Routed)>) {
-        for plan in plans.iter().filter(|plan| plan.reroute) {
+        // A route that only a cheaper one would replace stays until one is found.
+        for plan in plans.iter().filter(|plan| plan.reroute && plan.ceiling.is_infinite()) {
             let Some(connector) = self.connector_mut(plan.connector) else { continue };
             connector.raw.clear();
             connector.cost = 0.0;
+            connector.channels.clear();
             connector.transparent.clear();
             connector
                 .transparent
@@ -720,32 +808,41 @@ impl Router {
         for (id, route) in routed {
             let Some(connector) = self.connector_mut(id) else { continue };
             connector.raw = route.points;
+            connector.channels.clear();
             connector.cost = route.cost;
+            connector.preferred = route.preferred;
+            connector.margin = route.margin;
         }
     }
 
     /// The routes to draw: the cheapest routes nudged apart, in the order of
     /// `plans`. Connectors without a route get the line between the centers
     /// of their shapes.
-    fn nudged(&self, plans: &[Plan], obstacles: &Obstacles) -> Vec<Route> {
+    fn nudged(&mut self, plans: &[Plan], obstacles: &Obstacles) -> Vec<Route> {
         let mut displays = Vec::with_capacity(plans.len());
         let mut paths = Vec::new();
+        // Per path, where its display goes and whose connector it is.
         let mut owners = Vec::new();
         for plan in plans {
-            let raw = self.connector(plan.connector).map_or(&[][..], |connector| &connector.raw);
+            let Some(connector) = self.connector_mut(plan.connector) else {
+                displays.push(Route::default());
+                continue;
+            };
+            let raw = &connector.raw;
             let centers = plan.ends.iter().flat_map(|(source, target)| [center(source.shape), center(target.shape)]);
             match (&plan.ends, raw.len()) {
                 (Some((source, target)), 2..) => {
-                    owners.push(displays.len());
+                    owners.push((displays.len(), plan.connector));
                     paths.push(Path {
-                        points: raw.to_vec(),
+                        points: raw.clone(),
                         source_side: source.shape,
                         target_side: target.shape,
                         transparent: plan.transparent.clone(),
+                        channels: std::mem::take(&mut connector.channels),
                     });
                     displays.push(Route { points: Vec::new(), valid: true });
                 }
-                (Some(_), 1) => displays.push(Route { points: raw.to_vec(), valid: true }),
+                (Some(_), 1) => displays.push(Route { points: raw.clone(), valid: true }),
                 _ => displays.push(Route { points: centers.collect(), valid: false }),
             }
         }
@@ -758,9 +855,12 @@ impl Router {
             spread_touching: self.options.nudge_touching_segments,
         };
         nudge(&mut paths, &obstacles.index, &options);
-        for (owner, path) in owners.into_iter().zip(paths) {
-            if let Some(display) = displays.get_mut(owner) {
+        for ((display, connector), path) in owners.into_iter().zip(paths) {
+            if let Some(display) = displays.get_mut(display) {
                 display.points = path.points;
+            }
+            if let Some(connector) = self.connector_mut(connector) {
+                connector.channels = path.channels;
             }
         }
         displays
@@ -779,10 +879,6 @@ impl Router {
             connector.display = display;
             connector.is_report_due = false;
         }
-    }
-
-    fn connector(&self, id: u32) -> Option<&Connector> {
-        self.connectors.get(id as usize)?.as_ref()
     }
 
     fn connector_mut(&mut self, id: u32) -> Option<&mut Connector> {
@@ -945,6 +1041,123 @@ mod tests {
         full.process_transaction();
 
         assert_eq!((points(&incremental, 0), points(&incremental, 1)), (points(&full, 0), points(&full, 1)));
+    }
+
+    const LEFT_SIDE: u32 = 2;
+    const RIGHT_SIDE: u32 = 3;
+    const PORT_SCENE_SIDE: u32 = 6;
+    const PORT_SCENE_DRAGS: u32 = 40;
+
+    /// A reproducible stream of integers below a bound.
+    struct Random(u32);
+
+    impl Random {
+        fn below(&mut self, bound: u32) -> u32 {
+            self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (self.0 >> 8) % bound
+        }
+    }
+
+    /// A shape with an input pin on its left side and an output pin on its
+    /// right side, each leaving the shape one way only.
+    fn add_port_shape(router: &mut Router, id: u32, x: f64, y: f64) {
+        let pins = [
+            Pin { class_id: LEFT_SIDE, x: 0.0, y: 0.5, directions: Direction::Left.flag() },
+            Pin { class_id: RIGHT_SIDE, x: 1.0, y: 0.5, directions: Direction::Right.flag() },
+        ];
+        assert_eq!(router.set_shape(id, Rect::from_origin_size(x, y, 100.0, 60.0), &pins), Ok(()));
+    }
+
+    /// Where the shapes of the port scene are, on a jittered raster.
+    fn port_scene_origins() -> Vec<(f64, f64)> {
+        let mut random = Random(5);
+        (0..PORT_SCENE_SIDE * PORT_SCENE_SIDE)
+            .map(|index| {
+                let x = f64::from(index % PORT_SCENE_SIDE) * 220.0 + f64::from(random.below(60));
+                let y = f64::from(index / PORT_SCENE_SIDE) * 160.0 + f64::from(random.below(40));
+                (x, y)
+            })
+            .collect()
+    }
+
+    /// The port scene with its shapes at `origins`, routed in one transaction.
+    fn port_scene(origins: &[(f64, f64)]) -> Router {
+        let mut router = router();
+        for (id, &(x, y)) in (0..).zip(origins) {
+            add_port_shape(&mut router, id, x, y);
+        }
+        let mut random = Random(11);
+        let shape_count = PORT_SCENE_SIDE * PORT_SCENE_SIDE;
+        for id in 0..2 * shape_count {
+            let (source, target) = (random.below(shape_count), random.below(shape_count));
+            let ends = (
+                ConnectorEnd { shape: source, pin_class: RIGHT_SIDE },
+                ConnectorEnd { shape: target, pin_class: LEFT_SIDE },
+            );
+            assert_eq!(router.set_connector(id, ends.0, ends.1), Ok(()));
+        }
+        router.process_transaction();
+        router
+    }
+
+    fn costs(router: &Router) -> Vec<f64> {
+        router.connectors.iter().flatten().map(|connector| connector.cost).collect()
+    }
+
+    #[test]
+    fn dragged_port_scene_keeps_every_route_as_cheap_as_a_full_reroute() {
+        let mut origins = port_scene_origins();
+        let mut dragged = port_scene(&origins);
+        let mut random = Random(23);
+        for _ in 0..PORT_SCENE_DRAGS {
+            let id = random.below(PORT_SCENE_SIDE * PORT_SCENE_SIDE);
+            let origin = &mut origins[id as usize];
+            origin.0 += f64::from(random.below(90)) - 45.0;
+            origin.1 += f64::from(random.below(90)) - 45.0;
+            add_port_shape(&mut dragged, id, origin.0, origin.1);
+            dragged.process_transaction();
+
+            // Routes of one cost may differ: which of them a search returns
+            // depends on the window it ran in.
+            let dearer: Vec<(f64, f64)> = costs(&dragged)
+                .into_iter()
+                .zip(costs(&port_scene(&origins)))
+                .filter(|(kept, cheapest)| (kept - cheapest).abs() > EPSILON)
+                .collect();
+            assert_eq!(dearer, vec![]);
+        }
+    }
+
+    #[test]
+    fn dragged_port_scene_is_nudged_as_if_no_channel_were_remembered() {
+        let mut origins = port_scene_origins();
+        let mut dragged = port_scene(&origins);
+        let mut random = Random(29);
+        for _ in 0..PORT_SCENE_DRAGS {
+            let id = random.below(PORT_SCENE_SIDE * PORT_SCENE_SIDE);
+            let origin = &mut origins[id as usize];
+            origin.0 += f64::from(random.below(90)) - 45.0;
+            origin.1 += f64::from(random.below(90)) - 45.0;
+            add_port_shape(&mut dragged, id, origin.0, origin.1);
+            dragged.process_transaction();
+
+            // With nothing changed, a transaction only nudges again, and
+            // reports the routes that come out different.
+            dragged.connectors.iter_mut().flatten().for_each(|connector| connector.channels.clear());
+            assert_eq!(dragged.process_transaction(), &[] as &[u32]);
+        }
+    }
+
+    #[test]
+    fn freed_place_that_gives_no_better_route_leaves_the_route_alone() {
+        let mut router = scene();
+        add_shape(&mut router, 4, 200.0, 100.0, 100.0, 100.0);
+        router.process_transaction();
+        let before = points(&router, 0);
+        add_shape(&mut router, 4, 200.0, 140.0, 100.0, 100.0);
+
+        assert_eq!(router.process_transaction(), &[] as &[u32]);
+        assert_eq!(points(&router, 0), before);
     }
 
     #[test]

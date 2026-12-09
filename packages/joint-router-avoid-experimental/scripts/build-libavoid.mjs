@@ -16,7 +16,8 @@
 //
 // - `.emsdk`: the Emscripten SDK in the version below (about 2 GB),
 // - `.adaptagrams`: libavoid's sources at the commit below, which is the one
-//   `libavoid-js` 0.5.0 is built from. They are compiled as they are.
+//   the master branch of `libavoid-js` is built from (0.5.0 was built from
+//   the tag `v1.0.9`). They are compiled as they are.
 //
 // Requires `git`, and for installing the SDK a `python3` of version 3.10 or
 // newer on the PATH.
@@ -29,9 +30,9 @@ import { gzipSync } from 'node:zlib';
 
 const EMSCRIPTEN_VERSION = '7.0.0';
 const EMSDK_REPOSITORY = 'https://github.com/emscripten-core/emsdk.git';
-// The fork `libavoid-js` builds from, at its tag `v1.0.9`.
+// The fork `libavoid-js` builds from, at its tag `v2.0.0`.
 const ADAPTAGRAMS_REPOSITORY = 'https://github.com/Aksem/adaptagrams.git';
-const ADAPTAGRAMS_COMMIT = '4e6a54e11b9c5b8c6dc0226b404e29bb21eb20f7';
+const ADAPTAGRAMS_COMMIT = 'bfc4a8dbbaad20c37cdd3ec85e85892f505fac4a';
 const LIBAVOID_PATH = 'cola/libavoid';
 // Every source of libavoid but `timer.cpp`, as `libavoid-js` compiles it.
 const LIBAVOID_SOURCES = [
@@ -43,10 +44,10 @@ const MINIMUM_PYTHON = [3, 10];
 const PYTHON_COMMANDS = ['python3', 'python3.13', 'python3.12', 'python3.11', 'python3.10'];
 const OUTPUT_NAME = 'libavoid-engine';
 
-// The optimization and exception settings are the ones `libavoid-js` 0.5.0
-// is built with, assertions of libavoid included. Emscripten's own runtime
-// assertions (`-sASSERTIONS=1`), which `libavoid-js` turns on, are left
-// off: they make routing several times slower (see the README).
+// The optimization and exception settings are the ones `libavoid-js` is
+// built with, assertions of libavoid included. Emscripten's own runtime
+// assertions (`-sASSERTIONS=1`), which `libavoid-js` 0.5.0 turned on, are
+// left off: they make routing several times slower (see the README).
 const COMPILER_FLAGS = [
     '-O3',
     '-flto',

@@ -31,7 +31,8 @@
     "./examples/*"
   ],
   "resolutions": {
-    "eslint-plugin-sonarjs/typescript": "5.8.2"
+    "eslint-plugin-sonarjs/typescript": "5.8.2",
+    "libavoid-js@npm:0.5.0": "file:./packages/joint-router-avoid-experimental/vendor/libavoid-js-f9f8f8d.tgz"
   },
   "volta": {
     "node": "22.14.0",

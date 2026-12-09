@@ -99,6 +99,52 @@ pub struct Path {
     /// Sorted positions, in the obstacle index, of the obstacles this route
     /// is allowed to pass through.
     pub transparent: Vec<u32>,
+    /// The channels measured for the route's segments the last time it was
+    /// nudged. Whatever is still true of them is not measured again.
+    pub channels: Channels,
+}
+
+/// The free space found around one segment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Channel {
+    position: f64,
+    low: f64,
+    high: f64,
+    min: f64,
+    max: f64,
+}
+
+/// The channels of the segments of one route, remembered between nudging
+/// runs: measuring a channel means looking at every obstacle along the
+/// segment, and most segments and obstacles are where they were.
+///
+/// The owner of the route has to [`forget`](Channels::forget) the channels
+/// a changed obstacle may have bounded, and all of them when the obstacles
+/// the route may pass through change.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Channels {
+    /// Of the segments moved in the pass along each axis, in route order.
+    by_axis: [Vec<Channel>; 2],
+}
+
+impl Channels {
+    /// Forgets every channel.
+    pub fn clear(&mut self) {
+        self.by_axis.iter_mut().for_each(Vec::clear);
+    }
+
+    /// Forgets the channels that an obstacle appearing at, or leaving,
+    /// `rect` may change: those of the segments that run past it.
+    pub fn forget(&mut self, rect: Rect) {
+        for axis in [Axis::X, Axis::Y] {
+            let (low, high) = axis.other().span(rect);
+            for channel in &mut self.by_axis[axis as usize] {
+                if low < channel.high && high > channel.low {
+                    channel.position = f64::NAN;
+                }
+            }
+        }
+    }
 }
 
 /// Settings of the nudging stage.
@@ -274,7 +320,7 @@ impl Pass<'_> {
     /// centering puts it, not where the search left it against an obstacle:
     /// its neighbors are the segments around that place, and those it only
     /// passed on the way there keep theirs.
-    fn segments(&self) -> Vec<Segment> {
+    fn segments(&mut self) -> Vec<Segment> {
         let mut segments = self.routed_segments();
         if self.options.center {
             self.center(&mut segments);
@@ -283,10 +329,13 @@ impl Pass<'_> {
     }
 
     /// The segments where the routes have them.
-    fn routed_segments(&self) -> Vec<Segment> {
+    fn routed_segments(&mut self) -> Vec<Segment> {
         let mut segments: Vec<Segment> = Vec::new();
-        for (path_index, path) in self.paths.iter().enumerate() {
-            let Ok(path_index) = u32::try_from(path_index) else { break };
+        for path_index in 0..self.paths.len() {
+            let Ok(path_number) = u32::try_from(path_index) else { break };
+            let mut channels = std::mem::take(&mut self.paths[path_index].channels.by_axis[self.axis as usize]);
+            let mut measured = 0;
+            let path = &self.paths[path_index];
             for (index, pair) in path.points.windows(2).enumerate() {
                 let (from, to) = (pair[0], pair[1]);
                 let length = (self.axis.along(from) - self.axis.along(to)).abs();
@@ -297,18 +346,40 @@ impl Pass<'_> {
                 let position = self.axis.position(from);
                 let low = self.axis.along(from).min(self.axis.along(to));
                 let mut segment = Segment {
-                    path: path_index,
+                    path: path_number,
                     index,
                     position,
                     low,
                     high: low + length,
                     variable: Variable { desired: position, min: position, max: position },
                 };
-                segment.variable = self.variable(path, &segment);
+                let channel = self.remembered_channel(path, &segment, channels.get(measured));
+                segment.variable = self.variable(path, &segment, channel);
+                match channels.get_mut(measured) {
+                    Some(remembered) => *remembered = channel,
+                    None => channels.push(channel),
+                }
+                measured += 1;
                 segments.push(segment);
             }
+            channels.truncate(measured);
+            self.paths[path_index].channels.by_axis[self.axis as usize] = channels;
         }
         segments
+    }
+
+    /// The channel of the segment: `remembered`, when that was measured for
+    /// a segment in this very place, or measured now.
+    fn remembered_channel(&self, path: &Path, segment: &Segment, remembered: Option<&Channel>) -> Channel {
+        let is_same = |channel: &&Channel| {
+            channel.position.to_bits() == segment.position.to_bits()
+                && channel.low.to_bits() == segment.low.to_bits()
+                && channel.high.to_bits() == segment.high.to_bits()
+        };
+        remembered.filter(is_same).copied().unwrap_or_else(|| {
+            let (min, max) = self.channel(path, segment);
+            Channel { position: segment.position, low: segment.low, high: segment.high, min, max }
+        })
     }
 
     /// Moves the middle of every Z or S shape to the middle of the room it
@@ -381,7 +452,7 @@ impl Pass<'_> {
     }
 
     /// How far the segment may slide; it wants to stay where it is.
-    fn variable(&self, path: &Path, segment: &Segment) -> Variable {
+    fn variable(&self, path: &Path, segment: &Segment, channel: Channel) -> Variable {
         let position = segment.position;
         let index = segment.index as usize;
         let (is_first, is_last) = (index == 0, index + 2 == path.points.len());
@@ -389,7 +460,7 @@ impl Pass<'_> {
             return Variable { desired: position, min: position, max: position };
         }
 
-        let (mut min, mut max) = self.channel(path, segment);
+        let (mut min, mut max) = (channel.min, channel.max);
         if is_first {
             let (side_low, side_high) = self.axis.span(path.source_side);
             (min, max) = (min.max(side_low), max.min(side_high));
@@ -668,7 +739,7 @@ mod tests {
 
     fn path(coordinates: &[(f64, f64)], source_side: Rect, target_side: Rect) -> Path {
         let points = coordinates.iter().map(|&(x, y)| Point::new(x, y)).collect();
-        Path { points, source_side, target_side, transparent: Vec::new() }
+        Path { points, source_side, target_side, transparent: Vec::new(), channels: Channels::default() }
     }
 
     fn coordinates(path: &Path) -> Vec<(f64, f64)> {

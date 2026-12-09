@@ -13,6 +13,7 @@ import {
 } from './bench';
 import type { GraphKind } from './graph';
 import type { TransitionEasing } from './bench';
+import { MAX_PORTS_PER_SIDE } from './shapes';
 import type { RouteQuality } from './metrics';
 
 // The page: reads the controls, runs a `Session` for the selected engine,
@@ -21,9 +22,12 @@ import type { RouteQuality } from './metrics';
 
 /**
  * Above this many nodes libavoid can take seconds for a single route. Its
- * cost depends on the diagram far more than on its size: measured in this
- * demo, a 60-node grid routes in under 0.1 s, while 30 to 40 nodes of the
- * other layouts take 1 to 3.5 s. The cause was not isolated.
+ * cost depends on the diagram far more than on its size, and most of all on
+ * links that attach to ports: measured in this demo with one port on the
+ * left and one on the right, 40 scattered nodes route in 0.25 s, 100 layered
+ * ones in 17 s and 100 scattered ones not within two minutes, while 40
+ * scattered nodes without ports take 0.03 s. Both libavoid builds behave
+ * alike, so it is libavoid's own search, not how it is compiled or driven.
  */
 const LIBAVOID_NODE_LIMIT: Record<GraphKind, number> = {
     grid: 120,
@@ -31,6 +35,8 @@ const LIBAVOID_NODE_LIMIT: Record<GraphKind, number> = {
     layered: 20,
     hubs: 20
 };
+/** A link needs two nodes. */
+const MIN_NODES = 2;
 /** "Run all engines" leaves out the drag test of an engine whose first route took this long. */
 const SLOW_FIRST_ROUTE_MS = 1000;
 const RERUN_DELAY_MS = 250;
@@ -44,6 +50,11 @@ interface Settings {
     nodes: number;
     links: number;
     seed: number;
+    usePorts: boolean;
+    portsLeft: number;
+    portsRight: number;
+    portsTop: number;
+    portsBottom: number;
     buffer: number;
     nudging: number;
     penalty: number;
@@ -101,8 +112,13 @@ const inputs = {
     nodes: element<HTMLInputElement>('nodes'),
     nodesRange: element<HTMLInputElement>('nodes-range'),
     links: element<HTMLInputElement>('links'),
-    linksOutput: element<HTMLOutputElement>('links-output'),
+    linksRange: element<HTMLInputElement>('links-range'),
     seed: element<HTMLInputElement>('seed'),
+    usePorts: element<HTMLInputElement>('use-ports'),
+    portsLeft: element<HTMLInputElement>('ports-left'),
+    portsRight: element<HTMLInputElement>('ports-right'),
+    portsTop: element<HTMLInputElement>('ports-top'),
+    portsBottom: element<HTMLInputElement>('ports-bottom'),
     buffer: element<HTMLInputElement>('buffer'),
     nudging: element<HTMLInputElement>('nudging'),
     penalty: element<HTMLInputElement>('penalty'),
@@ -193,9 +209,15 @@ function readSettings(): Settings {
         worker: inputs.worker.checked,
         debounce: clamp(inputs.debounce.valueAsNumber, 0, 500, 0),
         kind: radioValue('kind') as GraphKind,
-        nodes: Math.round(clamp(inputs.nodes.valueAsNumber, 10, 300, 40)),
-        links: clamp(inputs.links.valueAsNumber, 0.5, 4, 1.75),
+        // No upper limit: how large a diagram to try is the visitor's call.
+        nodes: Math.round(clamp(inputs.nodes.valueAsNumber, MIN_NODES, Number.MAX_SAFE_INTEGER, 40)),
+        links: clamp(inputs.links.valueAsNumber, 0, Number.MAX_SAFE_INTEGER, 1.75),
         seed: Math.round(clamp(inputs.seed.valueAsNumber, 1, 9999, 1)),
+        usePorts: inputs.usePorts.checked,
+        portsLeft: Math.round(clamp(inputs.portsLeft.valueAsNumber, 0, MAX_PORTS_PER_SIDE, 1)),
+        portsRight: Math.round(clamp(inputs.portsRight.valueAsNumber, 0, MAX_PORTS_PER_SIDE, 1)),
+        portsTop: Math.round(clamp(inputs.portsTop.valueAsNumber, 0, MAX_PORTS_PER_SIDE, 0)),
+        portsBottom: Math.round(clamp(inputs.portsBottom.valueAsNumber, 0, MAX_PORTS_PER_SIDE, 0)),
         buffer: clamp(inputs.buffer.valueAsNumber, 0, 30, 10),
         nudging: clamp(inputs.nudging.valueAsNumber, 0, 20, 5),
         penalty: clamp(inputs.penalty.valueAsNumber, 0, 200, 10),
@@ -237,6 +259,11 @@ function applySettingsFromUrl(): void {
     number('nodes', inputs.nodes);
     number('links', inputs.links);
     number('seed', inputs.seed);
+    flag('usePorts', inputs.usePorts);
+    number('portsLeft', inputs.portsLeft);
+    number('portsRight', inputs.portsRight);
+    number('portsTop', inputs.portsTop);
+    number('portsBottom', inputs.portsBottom);
     number('buffer', inputs.buffer);
     number('nudging', inputs.nudging);
     number('penalty', inputs.penalty);
@@ -269,6 +296,9 @@ function toRunConfig(settings: Settings): RunConfig {
         },
         transition: settings.transition && engine.knobs.has('transition')
             ? { debounce: settings.transitionDebounce, duration: settings.transitionDuration, easing: settings.easing }
+            : null,
+        ports: settings.usePorts
+            ? { left: settings.portsLeft, right: settings.portsRight, top: settings.portsTop, bottom: settings.portsBottom }
             : null,
         graph: {
             kind: settings.kind,
@@ -303,6 +333,9 @@ function syncControls(settings: Settings): void {
     [inputs.transitionDebounce, inputs.transitionDuration, inputs.easing].forEach((control) => {
         control.disabled = !isAnimating;
     });
+    [inputs.portsLeft, inputs.portsRight, inputs.portsTop, inputs.portsBottom].forEach((control) => {
+        control.disabled = !settings.usePorts;
+    });
     const supportsWorker = engine.knobs.has('worker');
     inputs.worker.disabled = !supportsWorker;
     inputs.debounce.disabled = !supportsWorker || !settings.worker;
@@ -312,9 +345,10 @@ function syncControls(settings: Settings): void {
 
     element('nodes-hint').textContent = engine.isLibavoid && isHeavyForLibavoid(settings)
         ? `libavoid can take seconds per move ${heavyGraphPhrase(settings)}.`
-        : 'From 10 to 300.';
+        : 'Any number. The slider stops at 300.';
 
-    inputs.linksOutput.textContent = settings.links.toFixed(2);
+    // A range input shows a value beyond its ends at the nearest end.
+    inputs.linksRange.value = String(settings.links);
     inputs.nodesRange.value = String(settings.nodes);
 }
 
@@ -480,12 +514,17 @@ function barCell(value: number | null, slowest: number, fastest: number, best: n
 
 function describeGraph(settings: Settings, links?: number): string {
     const linkText = links === undefined ? `${settings.links.toFixed(2)} links per node` : `${links} links`;
-    return `${settings.kind} graph, ${settings.nodes} nodes, ${linkText}, seed ${settings.seed}`;
+    const portCount = settings.portsLeft + settings.portsRight + settings.portsTop + settings.portsBottom;
+    const portText = settings.usePorts ? `${portCount} ports per node` : 'no ports';
+    return `${settings.kind} graph, ${settings.nodes} nodes, ${linkText}, ${portText}, seed ${settings.seed}`;
 }
 
 /** Rows compare engines on one graph: a different graph starts a new ledger. */
 function syncLedgerToGraph(settings: Settings): void {
-    const graphKey = `${settings.kind}|${settings.nodes}|${settings.links}|${settings.seed}`;
+    const portKey = settings.usePorts
+        ? `${settings.portsLeft}+${settings.portsRight}+${settings.portsTop}+${settings.portsBottom}`
+        : 'none';
+    const graphKey = `${settings.kind}|${settings.nodes}|${settings.links}|${settings.seed}|${portKey}`;
     if (graphKey !== ledgerGraphKey) {
         ledger.clear();
         ledgerGraphKey = graphKey;
@@ -711,6 +750,7 @@ function init(): void {
     form.addEventListener('submit', (event) => event.preventDefault());
     form.addEventListener('input', (event) => {
         if (event.target === inputs.nodesRange) inputs.nodes.value = inputs.nodesRange.value;
+        if (event.target === inputs.linksRange) inputs.links.value = inputs.linksRange.value;
         scheduleRun();
     });
 

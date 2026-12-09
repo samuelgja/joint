@@ -135,7 +135,7 @@ yarn build:umd      # dist/esm -> dist/umd
 The libavoid engine needs nothing installed beyond `git` and, for its first build, Python 3.10 or newer. `scripts/build-libavoid.mjs` downloads what it compiles with into `engine-libavoid/`, and touches nothing outside it:
 
 - the Emscripten SDK 7.0.0 into `.emsdk/` (about 2 GB on disk, several minutes), which from then on brings its own Python;
-- libavoid's sources into `.adaptagrams/`, from the commit of [Adaptagrams](https://github.com/Aksem/adaptagrams) that `libavoid-js` 0.5.0 is built from (`4e6a54e`, its tag `v1.0.9`). They are compiled as they are, without patches.
+- libavoid's sources into `.adaptagrams/`, from the commit of [Adaptagrams](https://github.com/Aksem/adaptagrams) that the master branch of `libavoid-js` is built from (`bfc4a8d`, its tag `v2.0.0`; `libavoid-js` 0.5.0 was built from `v1.0.9`). They are compiled as they are, without patches.
 
 Both versions are constants at the top of the script. The first build also compiles Emscripten's system libraries and takes a few minutes; after that the step is skipped while `wrapper.cpp`, the pinned versions and the compiler flags are the ones the binary on disk was built from.
 
@@ -172,21 +172,38 @@ One run on a developer laptop under load, 250 shapes and 354 links, CPU millisec
 
 libavoid reroutes all 354 links on every move; this engine rerouted 12.8 on average. The routes are as good: 820 bends against libavoid's 823, with 0.2% more length. Those numbers are from before the search was limited to obstacle-hugging routes, which made this engine faster again; rerun the benchmark for current ones.
 
+### Moving a shape, with and without ports
+
+The drag test of the demo (`examples/libavoid-compares`): the Rust engine in Chrome on the main thread, a scattered diagram with two links per node, one node dragged in 96 steps, median time of a step in milliseconds. "Ports" has every link leave the right side of a node and enter the left side of another.
+
+| Nodes / links | Without ports | With ports | With ports, before the changes listed under [The engine](#the-engine) |
+|---|---|---|---|
+| 40 / 80 | 0.49 | 0.70 | 0.88 |
+| 150 / 300 | 1.77 | 1.90 | 6.25 |
+| 600 / 1200 | 10.8 | 13.9 | not measured in the demo |
+
+The engine alone, compiled natively, on the 600-node diagram with ports: 181 to 196 ms per step before, 36 to 40 ms after, on a busy laptop.
+
 ### The libavoid engine against libavoid-js
 
 The three engines on a developer laptop under heavy load, CPU milliseconds, the lowest of two runs (one run at 100 shapes):
 
 | Shapes / links | Engine | First route of the diagram | Moving one shape (median) |
 |---|---|---|---|
-| 25 / 36 | libavoid-js | 169 | 38.0 |
-| | libavoid engine | 121 | 10.4 |
-| | Rust engine | 18.0 | 1.21 |
-| 50 / 73 | libavoid-js | 437 | 263 |
-| | libavoid engine | 204 | 36.1 |
-| | Rust engine | 25.2 | 2.04 |
-| 100 / 141 | libavoid-js | 619 | 432 |
-| | libavoid engine | 375 | 111 |
-| | Rust engine | 43.9 | 5.28 |
+| 25 / 36 | libavoid-js 0.5.0 | 155 | 34.7 |
+| | libavoid-js with the fix of [#51](https://github.com/Aksem/libavoid-js/issues/51) | 116 | 8.15 |
+| | libavoid engine | 84.3 | 9.28 |
+| | Rust engine | 9.83 | 1.40 |
+| 50 / 73 | libavoid-js 0.5.0 | 391 | 246 |
+| | libavoid-js with the fix of #51 | 248 | 25.2 |
+| | libavoid engine | 185 | 30.7 |
+| | Rust engine | 14.4 | 1.52 |
+| 100 / 141 | libavoid-js 0.5.0 | 540 | 377 |
+| | libavoid-js with the fix of #51 | 186 | 47.7 |
+| | libavoid engine | 294 | 80.5 |
+| | Rust engine | 40.7 | 3.31 |
+
+`libavoid-js` 0.5.0 throws C++ exceptions with a JavaScript stack trace each, which makes it 2 to 7 times slower than 0.4.5 ([libavoid-js#51](https://github.com/Aksem/libavoid-js/issues/51)). The fix is on its master branch and not released yet, so this repository installs a build of that branch (commit `f9f8f8d`) in place of 0.5.0: `vendor/libavoid-js-f9f8f8d.tgz`, through `resolutions` in the root `package.json`. Remove both once a release has the fix. The rows of 0.5.0 above were measured before that, the rows of the fix after. The rows of the libavoid engine were measured while it was built from libavoid of Adaptagrams `v1.0.9`, which is older than what the fixed `libavoid-js` is built from and why that one is ahead at 100 shapes; the engine is now built from the same `v2.0.0` and has not been measured again.
 
 The two libavoid builds give the same routes, to the bend and to the pixel of length (93 bends at 25 shapes, 169 at 50, 320 at 100), and both report every link on every move, where the Rust engine reported 6 to 9.
 
@@ -214,12 +231,20 @@ The binary is 400 kB, 152 kB gzipped, with a loader of 2.5 kB; `libavoid-js` 0.5
 3. `nudge`: ordering and spacing of routes that share a stretch.
 4. `router`: keeps routes between transactions and reroutes only the connectors a change can affect.
 
+What a transaction does with a connector none of whose shapes changed:
+
+- Its route is kept when no new obstacle lies across it and no place an obstacle left could hold a cheaper one.
+- When a place an obstacle left could hold a cheaper route, the search only looks for a route that is cheaper than the kept one and passes through such a place, and gives up on every state that cannot lead to one. The kept route stays unless one is found, so a route never changes to another of the same cost.
+- The search of a connector starts in a window as wide as the one its last search needed, instead of growing it again from the smallest.
+- The heuristic knows that a route cannot cross the shapes at its own ends: with a pin on the far side of a shape, it counts the way around the shape. Without that, the search of a link between ports spent most of its time on routes that had to turn back.
+- Nudging remembers the free channel around every segment, and measures again only the channels a changed shape lies along.
+
 How it grows with the diagram: routing a diagram of short links costs the same per link from 200 to 3200 shapes (0.12 to 0.15 ms each as WebAssembly, on a busy laptop). Links that cross the whole diagram cost more the larger it is, because their search passes more obstacles; no exact algorithm for length and bends is known that avoids that.
 
 Known limits:
 
 - WebAssembly runs single-threaded. The `parallel` feature (rayon) is for native builds.
-- Moving a shape on a large diagram re-searches the long links whose route might have become shorter, most of which keep their route. The test that picks them is coarse, so their number grows with the diagram.
-- Nudging runs over all routes in every transaction, and the grid is rebuilt in every transaction.
+- Moving a shape on a large diagram checks the long links that a route through the place the shape left could shorten. Each check is a search, bounded as described above, and nearly all of them keep the route: about 40 checks per move at 600 shapes with links across the diagram, which is then most of the time of a move. Spreading those checks over the following transactions would bound the time of a move; it is not done, because routes would then settle a few moves late.
+- Nudging orders and places all routes in every transaction, and the grid is rebuilt in every transaction. Both grow with the diagram.
 - The visibility graph's bit sets take memory quadratic in the number of grid lines.
 - A connector that passes through a shape around one of its ends, or whose pin lies outside its shape's buffer, is searched without the obstacle-hugging limit, which is slower.

@@ -1,7 +1,7 @@
 import { dia, routers } from '@joint/core';
 import { createRandom, generateGraph, type GraphSpec } from './graph';
 import { mean, measureRouteQuality, percentile, type RouteQuality } from './metrics';
-import { cellNamespace } from './shapes';
+import { cellNamespace, inputPortId, outputPortId, portItems, type PortCounts } from './shapes';
 
 // One measured run: a paper, a graph, one routing engine, and the timings
 // taken while the engine loads, routes, and reroutes during a drag.
@@ -106,6 +106,8 @@ export interface RunConfig {
     knobs: RoutingKnobs;
     /** Animated routes, or `null` to apply every route at once. */
     transition: TransitionKnobs | null;
+    /** The ports links attach to, or `null` for links that attach to the node itself. */
+    ports: PortCounts | null;
     graph: GraphSpec;
 }
 
@@ -233,17 +235,14 @@ function avoidOptions(config: RunConfig): Record<string, unknown> {
     };
 }
 
-function builtinRouterArguments(knobs: RoutingKnobs): Record<string, unknown> {
+function builtinRouterArguments(knobs: RoutingKnobs, hasSidePortsOnly: boolean): Record<string, unknown> {
     if (knobs.builtinRouter === 'rightAngle') {
         return { margin: Math.max(knobs.shapeBufferDistance, 1) };
     }
-    return {
-        step: 10,
-        padding: knobs.shapeBufferDistance,
-        // Leave through the output port and arrive at the input port, as the avoid engines do.
-        startDirections: ['right'],
-        endDirections: ['left']
-    };
+    const base = { step: 10, padding: knobs.shapeBufferDistance };
+    if (!hasSidePortsOnly) return base;
+    // Leave through the output port and arrive at the input port, as the avoid engines do.
+    return { ...base, startDirections: ['right'], endDirections: ['left'] };
 }
 
 export class Session {
@@ -292,7 +291,7 @@ export class Session {
         };
         if (config.engine === 'jointjs') {
             const route = routers[knobs.builtinRouter] as unknown as BuiltinRouterFunction;
-            const routerArguments = builtinRouterArguments(knobs);
+            const routerArguments = builtinRouterArguments(knobs, config.ports !== null && config.ports.top + config.ports.bottom === 0);
             // The built-in routers run while a link view updates. Wrapping
             // the router is the only place their time can be told apart
             // from rendering.
@@ -326,18 +325,34 @@ export class Session {
     async run(onStatus: (text: string) => void): Promise<void> {
         const { config, graph, paper } = this;
         const generated = generateGraph(config.graph);
+        const { ports } = config;
+        // A side without ports leaves that end of the links on the node itself.
+        const inputCount = ports ? ports.left + ports.top : 0;
+        const outputCount = ports ? ports.right + ports.bottom : 0;
+        // The links of a node take its ports in turn, from the top.
+        const linksAt = new Map<string, number>();
+        const nextPort = (key: string, count: number) => {
+            const taken = linksAt.get(key) ?? 0;
+            linksAt.set(key, taken + 1);
+            return taken % count;
+        };
         graph.resetCells([
             ...generated.nodes.map((node, index) => ({
                 id: node.id,
                 type: 'demo.Node',
                 position: { x: node.x, y: node.y },
-                attrs: { label: { text: String(index) }}
+                attrs: { label: { text: String(index) }},
+                ports: { items: ports ? portItems(ports) : [] }
             })),
             ...generated.links.map((link) => ({
                 id: link.id,
                 type: 'demo.Link',
-                source: { id: link.source, port: 'out' },
-                target: { id: link.target, port: 'in' }
+                source: outputCount > 0
+                    ? { id: link.source, port: outputPortId(nextPort(`out ${link.source}`, outputCount)) }
+                    : { id: link.source },
+                target: inputCount > 0
+                    ? { id: link.target, port: inputPortId(nextPort(`in ${link.target}`, inputCount)) }
+                    : { id: link.target }
             }))
         ]);
         paper.transformToFitContent({

@@ -57,7 +57,7 @@
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
-use crate::geometry::{Direction, EPSILON, Point};
+use crate::geometry::{Direction, EPSILON, Point, Rect, interval_gap, ordered};
 use crate::grid::{Grid, Node};
 
 const INITIAL_TABLE_CAPACITY: usize = 1 << 10;
@@ -70,6 +70,9 @@ const SUPPORTS: u64 = 3;
 const START_PREFERENCE: f64 = 1e-3;
 const TURN_PREFERENCE: f64 = 1e-6;
 /// Marks a crossing the flood from the goals has not labeled.
+/// Preferred costs closer than this are the same: far below the least
+/// preference, far above what adding up a route in another order changes.
+const TIE: f64 = 1e-9;
 const UNLABELED: u8 = u8::MAX;
 /// The highest label the flood gives; further segments stay unlabeled.
 const MAX_BEND_LABEL: u8 = u8::MAX - 2;
@@ -115,6 +118,34 @@ pub struct Query<'a> {
     /// of a shape does: the segment after a first one cut down to nothing
     /// is then held by that obstacle.
     pub hug: bool,
+    /// Obstacles of the grid that no route enters, which the estimate of
+    /// the way still to go leads around: the buffered shapes at the two
+    /// ends, when the route may not pass through them.
+    pub avoid: &'a [Rect],
+    /// How far around the pins the first search looks, when that is known
+    /// to be needed, from the last search between the same shapes. Too
+    /// small a margin only costs a second search.
+    pub margin: f64,
+    /// When set, only a route cheaper than the one the connector has is
+    /// asked for (see [`Shortcut`]).
+    pub shortcut: Option<Shortcut<'a>>,
+}
+
+/// The question whether obstacles that went away made a kept route too
+/// expensive.
+///
+/// The kept route was the best one while the obstacles stood, so a better
+/// route crosses one of the places they left. A state is therefore given up
+/// as soon as no route through it and through such a place can be better
+/// than the kept route, which leaves a search that stays around those
+/// places instead of one over everything between the two ends.
+#[derive(Clone, Copy, Debug)]
+pub struct Shortcut<'a> {
+    /// The [`Found::preferred`] of the kept route: only a route below it
+    /// is better.
+    pub ceiling: f64,
+    /// The rectangles that stopped being obstacles.
+    pub freed: &'a [Rect],
 }
 
 /// What the segment a state lies on still owes for the route to be
@@ -167,6 +198,11 @@ pub struct Found {
     pub source_pin: u32,
     /// Pin of the goal terminal the route arrives at.
     pub target_pin: u32,
+    /// How far around the pins the search that found the route looked.
+    pub margin: f64,
+    /// The cost with the preferences that break ties between equally cheap
+    /// routes added: what the search minimizes.
+    pub preferred: f64,
 }
 
 /// The inclusive range of columns and rows a search may use.
@@ -260,9 +296,12 @@ struct Slot {
     /// The [`state_code`] of the state this one was reached from, or the
     /// start it is.
     previous: u8,
+    /// Whether the cheapest way to the state crosses a place an obstacle
+    /// left; only kept for a [`Shortcut`].
+    has_crossed: bool,
 }
 
-const EMPTY_SLOT: Slot = Slot { key: 0, cost: f64::INFINITY, stamp: 0, previous: 0 };
+const EMPTY_SLOT: Slot = Slot { key: 0, cost: f64::INFINITY, stamp: 0, previous: 0, has_crossed: false };
 
 /// Per-state bookkeeping of one search, reused between searches: an open
 /// addressing hash table from state keys to [`Slot`]s.
@@ -562,19 +601,51 @@ impl Search<'_> {
     /// A lower bound of the cost from the state to any target pin, given a
     /// lower bound of the bends still to come. It never overestimates, so
     /// the first goal popped is optimal.
+    ///
+    /// A route ends with the stub of a goal, so what is left of it is at
+    /// least the way to where that stub starts, around the obstacles of
+    /// [`Query::avoid`], and the stub.
     fn heuristic(&self, node: Node, direction: Direction, bends: f64) -> f64 {
         let position = self.position(node);
-        self.query
-            .targets
+        let query = self.query;
+        query
+            .goals
             .iter()
-            .map(|target| {
+            .map(|goal| {
+                let exit = self.position(goal.node);
+                let target = query.targets.get(goal.pin as usize).copied().unwrap_or(exit);
                 let around = least_bends(direction, target.x - position.x, target.y - position.y);
-                position.manhattan(*target) + self.query.bend_penalty * around.max(bends)
+                let detour = query.avoid.iter().map(|rect| detour_around(*rect, position, exit)).fold(0.0, f64::max);
+                position.manhattan(exit) + detour + goal.cost + query.bend_penalty * around.max(bends)
             })
             .fold(f64::INFINITY, f64::min)
     }
 
-    fn relax(&mut self, node: Node, direction: Direction, support: Support, cost: f64, previous: u8) {
+    /// A lower bound of the cost from `position` to a target pin by way of
+    /// a place an obstacle left.
+    fn way_through(&self, shortcut: &Shortcut<'_>, position: Point) -> f64 {
+        let mut least = f64::INFINITY;
+        for rect in shortcut.freed {
+            for target in self.query.targets {
+                let (low_x, high_x) = ordered(position.x, target.x);
+                let (low_y, high_y) = ordered(position.y, target.y);
+                let aside =
+                    interval_gap(low_x, high_x, rect.x0, rect.x1) + interval_gap(low_y, high_y, rect.y0, rect.y1);
+                least = least.min(position.manhattan(*target) + 2.0 * aside);
+            }
+        }
+        least
+    }
+
+    fn relax(
+        &mut self,
+        node: Node,
+        direction: Direction,
+        support: Support,
+        cost: f64,
+        previous: u8,
+        has_crossed: bool,
+    ) {
         let is_horizontal = direction.is_horizontal();
         let label = match self.scratch.from_goals.labels.get(is_horizontal, self.grid.stop_index(node, is_horizontal)) {
             UNLABELED => self.beyond_labels,
@@ -585,9 +656,24 @@ impl Search<'_> {
         if cost >= self.scratch.table.slots[slot].cost - EPSILON {
             return;
         }
+        let priority = cost + self.heuristic(node, direction, f64::from(label));
+        if let Some(shortcut) = &self.query.shortcut {
+            // A cheaper way to the state that has not crossed yet stands
+            // for a dearer one that has: whatever the dearer one goes on to
+            // reach below the ceiling, the cheaper one reaches too, by a
+            // route that then has to cross later.
+            let least = if has_crossed {
+                priority
+            } else {
+                priority.max(cost + self.way_through(shortcut, self.position(node)))
+            };
+            if least >= shortcut.ceiling - TIE {
+                return;
+            }
+        }
         self.scratch.table.slots[slot].cost = cost;
         self.scratch.table.slots[slot].previous = previous;
-        let priority = cost + self.heuristic(node, direction, f64::from(label));
+        self.scratch.table.slots[slot].has_crossed = has_crossed;
         self.scratch.open.push(Entry { priority, cost, key, goal: NO_GOAL });
     }
 
@@ -605,7 +691,9 @@ impl Search<'_> {
                 continue;
             }
             let cost = start.cost + START_PREFERENCE * preference(start.direction);
-            self.relax(start.node, start.direction, Support::Found, cost, START_MARKER + index);
+            let pin = self.query.sources.get(start.pin as usize).copied();
+            let has_crossed = pin.is_some_and(|pin| self.crosses_freed(pin, self.position(start.node)));
+            self.relax(start.node, start.direction, Support::Found, cost, START_MARKER + index, has_crossed);
         }
         while let Some(entry) = self.scratch.open.pop() {
             if entry.goal != NO_GOAL {
@@ -615,9 +703,10 @@ impl Search<'_> {
             if entry.cost > self.scratch.table.slots[slot].cost + EPSILON {
                 continue;
             }
+            let has_crossed = self.scratch.table.slots[slot].has_crossed;
             let (node, direction, support) = self.window.state(entry.key);
             self.offer_goals(entry, node, direction, support);
-            self.expand(entry, node, direction, support);
+            self.expand(entry, node, direction, support, has_crossed);
         }
         None
     }
@@ -646,7 +735,13 @@ impl Search<'_> {
         }
     }
 
-    fn expand(&mut self, entry: Entry, node: Node, direction: Direction, support: Support) {
+    /// Whether the stretch from `from` to `to` crosses a place an obstacle
+    /// left, when the search is for a [`Shortcut`].
+    fn crosses_freed(&self, from: Point, to: Point) -> bool {
+        self.query.shortcut.is_some_and(|shortcut| shortcut.freed.iter().any(|rect| rect.interior_crossed_by(from, to)))
+    }
+
+    fn expand(&mut self, entry: Entry, node: Node, direction: Direction, support: Support, has_crossed: bool) {
         let here = self.position(node);
         // Straight on to the next crossing, then the two turns. A route
         // never reverses in place, and a segment that still owes its
@@ -658,9 +753,11 @@ impl Search<'_> {
                 continue;
             };
             let bend = if turn == 0 { 0.0 } else { self.query.bend_penalty + TURN_PREFERENCE * preference(heading) };
-            let cost = entry.cost + here.manhattan(self.position(next)) + bend;
+            let there = self.position(next);
+            let cost = entry.cost + here.manhattan(there) + bend;
             let reached = self.support_at(node, next, direction, support, turn != 0);
-            self.relax(next, heading, reached, cost, state_code(direction, support));
+            let crosses = has_crossed || self.crosses_freed(here, there);
+            self.relax(next, heading, reached, cost, state_code(direction, support), crosses);
         }
     }
 
@@ -709,7 +806,26 @@ impl Search<'_> {
             cost: stubs + length + self.query.bend_penalty * f64::from(bends),
             source_pin: start.map_or(0, |start| start.pin),
             target_pin: goal.map_or(0, |goal| goal.pin),
+            margin: 0.0,
+            preferred: goal_entry.priority,
         }
+    }
+}
+
+/// How much longer than the straight distance a route from `from` to `to`
+/// is for having to pass `rect` without entering it: nothing, unless the two
+/// points face each other across the rectangle.
+fn detour_around(rect: Rect, from: Point, to: Point) -> f64 {
+    let (low_x, high_x) = ordered(from.x, to.x);
+    let (low_y, high_y) = ordered(from.y, to.y);
+    let is_across_x = low_x <= rect.x0 + EPSILON && high_x >= rect.x1 - EPSILON;
+    let is_across_y = low_y <= rect.y0 + EPSILON && high_y >= rect.y1 - EPSILON;
+    if is_across_x && low_y > rect.y0 + EPSILON && high_y < rect.y1 - EPSILON {
+        2.0 * (low_y - rect.y0).min(rect.y1 - high_y)
+    } else if is_across_y && low_x > rect.x0 + EPSILON && high_x < rect.x1 - EPSILON {
+        2.0 * (low_x - rect.x0).min(rect.x1 - high_x)
+    } else {
+        0.0
     }
 }
 
@@ -777,14 +893,21 @@ pub fn find_route(grid: &Grid, query: &Query<'_>, scratch: &mut SearchScratch) -
         return None;
     }
 
-    let mut margin = 2.0 * query.bend_penalty + 16.0;
+    let ceiling = query.shortcut.map_or(f64::INFINITY, |shortcut| shortcut.ceiling);
+    let mut margin = (2.0 * query.bend_penalty + 16.0).max(query.margin);
+    if ceiling.is_finite() {
+        // Wide enough for the first search to settle it: a route that
+        // leaves the window then costs the ceiling at least.
+        margin = margin.max((ceiling - direct) / 2.0 + 1.0);
+    }
     loop {
         let (window, slack) = window_around(grid, low, high, margin)?;
         let found = Search { grid, query, window, beyond_labels: UNLABELED, scratch }.run();
         match found {
-            Some((route, cost)) if cost <= direct + 2.0 * slack + EPSILON => return Some(route),
+            Some((_, cost)) if cost >= ceiling - TIE => return None,
+            Some((route, cost)) if cost <= direct + 2.0 * slack + EPSILON => return Some(Found { margin, ..route }),
             Some((_, cost)) => margin = (2.0 * margin).max((cost - direct) / 2.0 + 1.0),
-            None if slack.is_infinite() => return None,
+            None if slack.is_infinite() || direct + 2.0 * slack >= ceiling - TIE => return None,
             None => margin *= 4.0,
         }
     }
@@ -822,6 +945,9 @@ mod tests {
             targets: &[to],
             bend_penalty: PENALTY,
             hug: false,
+            avoid: &[],
+            margin: 0.0,
+            shortcut: None,
         };
         find_route(grid, &query, &mut SearchScratch::new())
     }
@@ -848,6 +974,74 @@ mod tests {
         // Down to the bottom of the wall, across and back up: 30 extra each
         // way and two bends, since the route may leave in any direction.
         assert_eq!(found.map(|route| route.cost), Some(200.0 + 60.0 + 2.0 * PENALTY));
+    }
+
+    /// The query of `route`, asking only for a route better than `ceiling`
+    /// that passes a place of `freed`.
+    fn shortcut(grid: &Grid, from: Point, to: Point, ceiling: f64, freed: &[Rect]) -> Option<Found> {
+        let terminals = |point: Point| -> Vec<Terminal> {
+            let node = grid.node_at(point.x, point.y).unwrap_or(Node { column: 0, row: 0 });
+            Direction::ALL.iter().map(|&direction| Terminal { node, direction, cost: 0.0, pin: 0 }).collect()
+        };
+        let (starts, goals) = (terminals(from), terminals(to));
+        let query = Query {
+            starts: &starts,
+            goals: &goals,
+            sources: &[from],
+            targets: &[to],
+            bend_penalty: PENALTY,
+            hug: false,
+            avoid: &[],
+            margin: 0.0,
+            shortcut: Some(Shortcut { ceiling, freed }),
+        };
+        find_route(grid, &query, &mut SearchScratch::new())
+    }
+
+    #[test]
+    fn find_route_should_keep_a_route_that_no_freed_place_improves() {
+        let (from, to) = (Point::new(0.0, 50.0), Point::new(200.0, 50.0));
+        let wall = Rect { x0: 90.0, y0: 0.0, x1: 110.0, y1: 80.0 };
+        let grid = grid(&[wall], &[from, to]);
+        let kept = route(&grid, from, to).map(|found| found.preferred).unwrap_or_default();
+        let freed = [Rect { x0: 90.0, y0: 80.0, x1: 110.0, y1: 200.0 }];
+
+        assert_eq!(shortcut(&grid, from, to, kept, &freed), None);
+    }
+
+    #[test]
+    fn find_route_should_find_the_better_route_through_a_freed_place() {
+        let (from, to) = (Point::new(0.0, 50.0), Point::new(200.0, 50.0));
+        let freed = [Rect { x0: 90.0, y0: 0.0, x1: 110.0, y1: 80.0 }];
+        let grid = grid(&[], &[from, to]);
+        let dearer = 200.0 + 60.0 + 2.0 * PENALTY;
+
+        assert_eq!(shortcut(&grid, from, to, dearer, &freed).map(|found| found.cost), Some(200.0));
+    }
+
+    #[test]
+    fn find_route_should_ignore_a_better_route_that_misses_every_freed_place() {
+        let (from, to) = (Point::new(0.0, 50.0), Point::new(200.0, 50.0));
+        let freed = [Rect { x0: 500.0, y0: 500.0, x1: 520.0, y1: 520.0 }];
+        let grid = grid(&[], &[from, to]);
+
+        assert_eq!(shortcut(&grid, from, to, 280.0, &freed), None);
+    }
+
+    #[test]
+    fn detour_around_should_be_twice_the_shorter_way_round_a_rectangle_between_the_points() {
+        let rect = Rect { x0: 40.0, y0: 0.0, x1: 60.0, y1: 100.0 };
+
+        assert_eq!(detour_around(rect, Point::new(0.0, 30.0), Point::new(100.0, 40.0)), 60.0);
+        assert_eq!(detour_around(rect, Point::new(0.0, 80.0), Point::new(100.0, 70.0)), 40.0);
+    }
+
+    #[test]
+    fn detour_around_should_be_nothing_when_a_straight_way_passes_the_rectangle() {
+        let rect = Rect { x0: 40.0, y0: 0.0, x1: 60.0, y1: 100.0 };
+
+        assert_eq!(detour_around(rect, Point::new(0.0, 30.0), Point::new(100.0, 120.0)), 0.0);
+        assert_eq!(detour_around(rect, Point::new(0.0, 30.0), Point::new(30.0, 40.0)), 0.0);
     }
 
     #[test]
@@ -914,16 +1108,29 @@ mod tests {
         let (exits, entries) = (side_middles(obstacles, from), side_middles(obstacles, to));
         let points: Vec<Point> = exits.iter().chain(&entries).map(|(point, _)| *point).collect();
         let grid = grid(obstacles, &points);
-        let terminal = |point: Point, direction| {
-            grid.node_at(point.x, point.y).map(|node| Terminal { node, direction, cost: 1.0, pin: 0 })
+        let terminal = |point: Point, direction, pin| {
+            grid.node_at(point.x, point.y).map(|node| Terminal { node, direction, cost: 1.0, pin })
         };
-        let starts: Vec<Terminal> = exits.iter().filter_map(|&(point, outward)| terminal(point, outward)).collect();
-        let goals: Vec<Terminal> =
-            entries.iter().filter_map(|&(point, outward)| terminal(point, outward.reversed())).collect();
-        // The heuristic measures to the nearest target, so every side a
-        // route may end at has to be named as one.
+        let starts: Vec<Terminal> =
+            (0..).zip(&exits).filter_map(|(pin, &(point, outward))| terminal(point, outward, pin)).collect();
+        let goals: Vec<Terminal> = (0..)
+            .zip(&entries)
+            .filter_map(|(pin, &(point, outward))| terminal(point, outward.reversed(), pin))
+            .collect();
+        // The heuristic measures to the pin of every goal, so every side a
+        // route may end at is a pin of its own.
         let (sources, targets) = points.split_at(exits.len());
-        let query = Query { starts: &starts, goals: &goals, sources, targets, bend_penalty: PENALTY, hug };
+        let query = Query {
+            starts: &starts,
+            goals: &goals,
+            sources,
+            targets,
+            bend_penalty: PENALTY,
+            hug,
+            avoid: &[],
+            margin: 0.0,
+            shortcut: None,
+        };
         find_route(&grid, &query, &mut SearchScratch::new()).map(|route| route.cost)
     }
 
@@ -964,6 +1171,9 @@ mod tests {
             targets: &[to],
             bend_penalty: PENALTY,
             hug: true,
+            avoid: &[],
+            margin: 0.0,
+            shortcut: None,
         };
         let found = find_route(&grid, &query, &mut SearchScratch::new());
         let columns: Vec<f64> =
